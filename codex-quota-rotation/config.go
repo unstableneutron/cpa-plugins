@@ -31,7 +31,7 @@ type observerConfig struct {
 
 func parseConfig(raw []byte) (observerConfig, error) {
 	var input struct {
-		SolUltrafastIDs    []string                      `yaml:"sol_ultrafast_ids"`
+		SolUltrafastIDs    yaml.Node                     `yaml:"sol_ultrafast_ids"`
 		Enabled            bool                          `yaml:"enabled"`
 		Observe            bool                          `yaml:"observe"`
 		Active             bool                          `yaml:"active"`
@@ -47,21 +47,15 @@ func parseConfig(raw []byte) (observerConfig, error) {
 	if err := yaml.Unmarshal(raw, &input); err != nil {
 		return observerConfig{}, errors.New("invalid observer YAML or field type")
 	}
+	ultra, err := parseSolUltrafastIDs(input.SolUltrafastIDs)
+	if err != nil {
+		return observerConfig{}, err
+	}
 	if !input.Enabled {
 		return observerConfig{}, nil
 	}
-	var ultra map[string]bool
-	if input.SolUltrafastIDs != nil {
-		if !input.Active || len(input.SolUltrafastIDs) == 0 {
-			return observerConfig{}, errors.New("sol_ultrafast_ids requires active mode and at least one credential ID")
-		}
-		ultra = make(map[string]bool, len(input.SolUltrafastIDs))
-		for _, id := range input.SolUltrafastIDs {
-			if id == "" || id != strings.TrimSpace(id) || ultra[id] {
-				return observerConfig{}, errors.New("invalid or duplicate sol_ultrafast_ids entry")
-			}
-			ultra[id] = true
-		}
+	if ultra != nil && !input.Active {
+		return observerConfig{}, errors.New("sol_ultrafast_ids requires active mode")
 	}
 	if input.Active && (!input.Observe || !input.SchedulerExclusive) {
 		return observerConfig{}, errors.New("active requires observe and a verified scheduler_exclusive attestation")
@@ -138,6 +132,25 @@ func parseConfig(raw []byte) (observerConfig, error) {
 			MaxAge:            maxAge,
 		},
 	}, nil
+}
+
+func parseSolUltrafastIDs(node yaml.Node) (map[string]bool, error) {
+	// Only an omitted field has a zero node; explicit null must not disable the gate.
+	if node.IsZero() {
+		return nil, nil
+	}
+	if node.Kind != yaml.SequenceNode || node.ShortTag() != "!!seq" || len(node.Content) == 0 {
+		return nil, errors.New("sol_ultrafast_ids must be a nonempty sequence of strings")
+	}
+	ids := make(map[string]bool, len(node.Content))
+	for _, entry := range node.Content {
+		id := entry.Value
+		if entry.Kind != yaml.ScalarNode || entry.ShortTag() != "!!str" || id == "" || id != strings.TrimSpace(id) || ids[id] {
+			return nil, errors.New("invalid or duplicate sol_ultrafast_ids entry")
+		}
+		ids[id] = true
+	}
+	return ids, nil
 }
 
 func credentialsEndpoint(origin string) (*url.URL, error) {

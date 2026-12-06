@@ -82,15 +82,17 @@ func (h *handler) Call(method string, request json.RawMessage) (any, *nativeabi.
 		if h.cancel != nil && key == h.key && reflect.DeepEqual(cfg, h.config) {
 			return registration(cfg.Active), nil
 		}
-		h.stopLocked()
+		var scheduler *requestScheduler
+		if cfg.Active {
+			scheduler = newRequestScheduler(cfg)
+		}
+		// Replace the policy without a pass-through gap. The old poller can
+		// only publish to its own scheduler while it drains.
+		h.scheduler.Store(scheduler)
+		h.stopObserverLocked()
 		if cfg.Endpoint != nil {
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
-			var scheduler *requestScheduler
-			if cfg.Active {
-				scheduler = newRequestScheduler(cfg)
-				h.scheduler.Store(scheduler)
-			}
 			h.cancel, h.done = cancel, done
 			h.config, h.key = cfg, key
 			go func() {
@@ -116,6 +118,10 @@ func (h *handler) stop(closed bool) {
 
 func (h *handler) stopLocked() {
 	h.scheduler.Store(nil)
+	h.stopObserverLocked()
+}
+
+func (h *handler) stopObserverLocked() {
 	if h.cancel != nil {
 		h.cancel()
 		<-h.done
