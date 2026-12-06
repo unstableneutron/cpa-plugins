@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"time"
 
@@ -93,14 +94,17 @@ func runObserver(ctx context.Context, cfg observerConfig, key string, aliasKey [
 			return
 		}
 		if err != nil {
+			status, isStatus := errors.AsType[credentialsHTTPStatus](err)
+			denied := isStatus && (status == http.StatusUnauthorized || status == http.StatusForbidden)
+			if denied && scheduler != nil {
+				// A synchronous host log callback must not delay invalidation.
+				scheduler.publish(nil, time.Now())
+			}
 			if log != nil {
 				log("warn", "codex-quota-rotation: pool observation unavailable", map[string]any{"reason": err.Error()})
 			}
 			// CPA can ban the caller IP after repeated bad management auth.
-			if err == credentialsHTTPStatus(http.StatusUnauthorized) || err == credentialsHTTPStatus(http.StatusForbidden) {
-				if scheduler != nil {
-					scheduler.publish(nil, time.Now())
-				}
+			if denied {
 				return
 			}
 		} else if scheduler != nil {

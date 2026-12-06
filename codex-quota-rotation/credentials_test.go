@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -132,5 +133,51 @@ func TestFetchCredentialsUsesOnlyLocalGETAndDoesNotFollowRedirects(t *testing.T)
 	}
 	if redirected.Load() {
 		t.Error("management credential request reached a redirect target or proxy")
+	}
+}
+
+func TestFetchCredentialsCancelsPendingDial(t *testing.T) {
+	t.Parallel()
+	endpoint, err := credentialsEndpoint("http://127.0.0.1:8317")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := newCredentialsClient()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dialStarted, dialCanceled := make(chan struct{}), make(chan struct{})
+	client.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		close(dialStarted)
+		select {
+		case <-ctx.Done():
+			close(dialCanceled)
+			return nil, ctx.Err()
+		case <-t.Context().Done():
+			return nil, t.Context().Err()
+		}
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := fetchCredentials(ctx, client, endpoint, "fixture-key")
+		result <- err
+	}()
+	select {
+	case <-dialStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("poll did not start a dial")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil || err.Error() != "request_failed" {
+			t.Fatalf("canceled poll error = %v, want request_failed", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled poll did not return")
+	}
+	select {
+	case <-dialCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("management dial outlived the canceled poll")
 	}
 }
