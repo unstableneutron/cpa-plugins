@@ -88,6 +88,82 @@ class ReleaseTests(unittest.TestCase):
                 release.smoke(VERSION, "amd64", directory, COMMIT, "cgo", "purego")
             self.assertNotIn("smoke", json.loads((directory / "BUILDINFO.json").read_text()))
 
+    def test_quota_rotation_package_is_isolated_from_publication(self):
+        arch = "amd64"
+        directory = self.root / "quota-rotation" / VERSION / f"linux_{arch}"
+        name = f"codex-quota-rotation_{VERSION}_linux_{arch}.zip"
+        public = self.root / VERSION / f"linux_{arch}"
+        public.mkdir(parents=True)
+        public_checksums = (self.root / f"linux_{arch}" / "checksums.txt").read_bytes()
+        (public / "checksums.txt").write_bytes(public_checksums)
+
+        def command(*args):
+            if args[:3] == ("go", "run", "./cmd/package"):
+                self.assertEqual(args[3:], ("-version", VERSION, "-goos", "linux", "-goarch", arch,
+                                            "-out", str(directory), "codex-quota-rotation"))
+                (directory / name).write_bytes(b"fixture archive")
+            return "fixture version"
+
+        with patch.dict(os.environ, {"VERSION": VERSION, "ARCH": arch, "PLUGIN_COMMIT": COMMIT}), \
+             patch.object(release.sys, "argv", ["release.py", "package-quota-rotation"]), \
+             patch.object(release, "Path", side_effect=lambda path: self.root / Path(path).relative_to("dist")), \
+             patch.object(release, "source", return_value=COMMIT), patch.object(release, "run", side_effect=command):
+            release.main()
+
+        release.verify(directory, [name, "BUILDINFO.json"])
+        info = json.loads((directory / "BUILDINFO.json").read_text())
+        self.assertEqual(info["schemas"], {"codex-quota-rotation": 7})
+        self.assertEqual(info["commit"], COMMIT)
+        self.assertNotIn(name, release.archives(VERSION, arch))
+        self.assertEqual((public / "checksums.txt").read_bytes(), public_checksums)
+
+    def test_quota_rotation_smoke_extracts_one_library_for_both_loaders(self):
+        directory = self.root / "quota-rotation"
+        directory.mkdir()
+        plugin = "codex-quota-rotation"
+        name = f"{plugin}_{VERSION}_linux_amd64.zip"
+        with zipfile.ZipFile(directory / name, "w") as archive:
+            archive.writestr(f"{plugin}.so", b"fixture library")
+        release.write_info(directory, {"commit": COMMIT, "version": VERSION, "target": "linux/amd64"}, [name])
+
+        def execute(args, check):
+            self.assertTrue(check)
+            if "tests/quota_rotation_e2e.py" in args:
+                self.assertEqual(args[args.index("--version") + 1], VERSION)
+            else:
+                self.assertIn("tests/quota_rotation_active_e2e.py", args)
+                self.assertIn("--isolated-network", args)
+            library = Path(args[args.index("--library") + 1])
+            self.assertEqual(library.name, f"{plugin}.so")
+            self.assertEqual(library.read_bytes(), b"fixture library")
+            self.assertEqual(list(library.parent.iterdir()), [library])
+
+        with patch.object(release, "source"), patch.object(release, "host_info", return_value={"commit": COMMIT}), \
+             patch.object(release, "elf_info", return_value={}), patch.object(release, "run", return_value="glibc 2.36"), \
+             patch.object(release.platform, "machine", return_value="x86_64"), \
+             patch.object(release.platform, "system", return_value="Linux"), \
+             patch.object(release.subprocess, "run", side_effect=execute) as run_smoke:
+            release.smoke(VERSION, "amd64", directory, COMMIT, "cgo", "purego", quota_rotation=True)
+            commands = [call.args[0] for call in run_smoke.call_args_list]
+            self.assertEqual([Path(cmd[cmd.index("--host") + 1]).name for cmd in commands],
+                             ["cgo", "cgo", "purego", "purego"])
+            self.assertEqual(["--isolated-network" in cmd for cmd in commands], [False, True, False, True])
+            info = json.loads((directory / "BUILDINFO.json").read_text())
+            self.assertEqual(info["smoke"]["libraries"], {plugin: {}})
+            self.assertNotIn("accounts", info["smoke"])
+            release.verify(directory, [name, "BUILDINFO.json"])
+
+            run_smoke.side_effect = [None, subprocess.CalledProcessError(1, "fixture purego")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.smoke(VERSION, "amd64", directory, COMMIT, "cgo", "purego", quota_rotation=True)
+            self.assertNotIn("smoke", json.loads((directory / "BUILDINFO.json").read_text()))
+
+            (directory / name).write_bytes(b"corrupt")
+            run_smoke.reset_mock()
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                release.smoke(VERSION, "amd64", directory, COMMIT, "cgo", "purego", quota_rotation=True)
+            run_smoke.assert_not_called()
+
     def test_publication_failures_and_exact_download(self):
         for scenario in ("success", "tag", "origin", "source", "gate", "arm64", "create", "download", "corrupt", "extra"):
             with self.subTest(scenario=scenario):

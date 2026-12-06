@@ -31,6 +31,14 @@ run = "python3 -B tools/release.py package"
 description = "Qualify existing ZIPs with HOST_CGO/HOST_PUREGO; no rebuild or live provider calls"
 run = "python3 -B tools/release.py smoke"
 
+[tasks."package:quota-rotation"]
+description = "Package only the local Linux Codex quota observer; VERSION and ARCH as for package"
+run = "python3 -B tools/release.py package-quota-rotation"
+
+[tasks."smoke:quota-rotation"]
+description = "Qualify the local Codex quota observer ZIP with HOST_CGO/HOST_PUREGO"
+run = "python3 -B tools/release.py smoke-quota-rotation"
+
 [tasks."smoke:live"]
 description = "Opt-in live Command Code qualification; explicit archive and checksum required"
 run = 'python3 tests/commandcode_live.py --phase "${LIVE_PHASE:-all}" --host "${HOST_CGO:?}" --archive "${COMMANDCODE_ARCHIVE:?}" --sha256 "${COMMANDCODE_SHA256:?}"'

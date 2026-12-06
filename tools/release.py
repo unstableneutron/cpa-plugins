@@ -15,6 +15,8 @@ import zipfile
 
 REPO = "unstableneutron/cpa-plugins"
 PLUGINS = ("commandcode", "chatgpt-backend", "embeddings-forward")
+SCHEMAS = {"commandcode": 7, "chatgpt-backend-minimum-host": 8, "embeddings-forward-minimum-host": 9}
+QUOTA_ROTATION = "codex-quota-rotation"
 ARCHES = ("amd64", "arm64")
 
 
@@ -38,8 +40,8 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def archives(version, arch):
-    return [f"{plugin}_{version}_linux_{arch}.zip" for plugin in PLUGINS]
+def archives(version, arch, plugins=PLUGINS):
+    return [f"{plugin}_{version}_linux_{arch}.zip" for plugin in plugins]
 
 
 def manifest(directory, names):
@@ -81,22 +83,23 @@ def elf_info(path, arch):
     }
 
 
-def package(version, arch, directory, commit):
+def package(version, arch, directory, commit, *, plugins=PLUGINS, schemas=SCHEMAS):
     directory.mkdir(parents=True, exist_ok=True)
     # A failed rebuild must not leave an old qualification claim.
     (directory / "BUILDINFO.json").unlink(missing_ok=True)
     print(run("go", "run", "./cmd/package", "-version", version, "-goos", "linux", "-goarch", arch,
-              "-out", str(directory), *PLUGINS))
+              "-out", str(directory), *plugins))
     source(commit)
     compiler = shlex.split(os.environ.get("CC", "cc"))
     info = {"repository": REPO, "commit": commit, "version": version, "target": f"linux/{arch}",
-            "abi": 1, "schemas": {"commandcode": 7, "chatgpt-backend-minimum-host": 8, "embeddings-forward-minimum-host": 9},
+            "abi": 1, "schemas": schemas,
             "go": run("go", "env", "GOVERSION"), "gcc": run(*compiler, "-dumpfullversion")}
-    write_info(directory, info, archives(version, arch))
+    write_info(directory, info, archives(version, arch, plugins))
 
 
-def smoke(version, arch, directory, commit, cgo, purego):
-    names = archives(version, arch)
+def smoke(version, arch, directory, commit, cgo, purego, *, quota_rotation=False):
+    plugins = (QUOTA_ROTATION,) if quota_rotation else PLUGINS
+    names = archives(version, arch, plugins)
     verify(directory, [*names, "BUILDINFO.json"])
     packaged = manifest(directory, names)
     info = json.loads((directory / "BUILDINFO.json").read_text())
@@ -119,12 +122,21 @@ def smoke(version, arch, directory, commit, cgo, purego):
     with tempfile.TemporaryDirectory(prefix="cpa-plugin-smoke-") as temporary:
         libs = Path(temporary)
         libraries = {}
-        for plugin, name in zip(PLUGINS, names):
+        for plugin, name in zip(plugins, names):
             with zipfile.ZipFile(directory / name) as archive:
                 library = libs / f"{plugin}.so"
                 library.write_bytes(archive.read(library.name))
             libraries[plugin] = elf_info(library, arch)
         for host in hosts:
+            if quota_rotation:
+                command = [sys.executable, "-B", "tests/quota_rotation_e2e.py", "--arch", arch, "--version", version,
+                           "--host", str(host), "--library", str(libs / f"{QUOTA_ROTATION}.so")]
+                subprocess.run(command + (["--runner", *runner] if runner else []), check=True)
+                if not runner:
+                    subprocess.run([sys.executable, "-B", "tests/quota_rotation_active_e2e.py",
+                                    "--isolated-network", "--host", str(host),
+                                    "--library", str(libs / f"{QUOTA_ROTATION}.so")], check=True)
+                continue
             for environment in (False, True):
                 for denial in ("unsupported_model", "upgrade_required"):
                     command = [sys.executable, "-B", "tests/native_e2e.py", "--arch", arch,
@@ -141,8 +153,9 @@ def smoke(version, arch, directory, commit, cgo, purego):
     require(provenance == [host_info(host, arch, mode) for host, mode in zip(hosts, (False, True))], "smoke hosts changed")
     verify(directory, [*names, "BUILDINFO.json"])
     require(manifest(directory, names) == packaged, "packages changed during smoke")
-    info["smoke"] = {"hosts": provenance, "execution": execution, "libraries": libraries,
-                     "accounts": ["file", "environment"], "denials": ["unsupported_model", "upgrade_required"]}
+    info["smoke"] = {"hosts": provenance, "execution": execution, "libraries": libraries}
+    if not quota_rotation:
+        info["smoke"].update(accounts=["file", "environment"], denials=["unsupported_model", "upgrade_required"])
     write_info(directory, info, names)
 
 
@@ -204,13 +217,17 @@ def main():
     arch = os.environ.get("ARCH", "amd64")
     require(arch in ARCHES, "ARCH must be amd64 or arm64")
     commit = source(os.environ.get("PLUGIN_COMMIT"))
-    root = Path("dist") / version
+    operation = sys.argv[1]
+    quota_rotation = operation in ("package-quota-rotation", "smoke-quota-rotation")
+    root = (Path("dist/quota-rotation") if quota_rotation else Path("dist")) / version
     directory = root / f"linux_{arch}"
-    if sys.argv[1] == "package":
+    if operation == "package-quota-rotation":
+        package(version, arch, directory, commit, plugins=(QUOTA_ROTATION,), schemas={QUOTA_ROTATION: 7})
+    elif operation == "package":
         package(version, arch, directory, commit)
-    elif sys.argv[1] == "smoke":
-        smoke(version, arch, directory, commit, os.environ["HOST_CGO"], os.environ["HOST_PUREGO"])
-    elif sys.argv[1] == "publish":
+    elif operation in ("smoke", "smoke-quota-rotation"):
+        smoke(version, arch, directory, commit, os.environ["HOST_CGO"], os.environ["HOST_PUREGO"], quota_rotation=quota_rotation)
+    elif operation == "publish":
         publish(version, root, commit)
     else:
         raise ValueError("unknown release operation")

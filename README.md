@@ -121,8 +121,56 @@ claim idempotent resume. Stable promotion needs separate authorization and
 qualification. When host compatibility with v0.1.0 matters, verify downloaded
 release checksums and exercise those extracted libraries too; do not rebuild them.
 
+### Local Linux quota rotation package
+
+The `codex-quota-rotation` plugin has a separate local archive.
+It is not in `package`, `smoke`, or the six-ZIP `release:publish` set; qualifying
+it for one deployment target does not change published artifacts or authorize
+publication. Use a clean integrated checkout, the pinned Go toolchain, and a
+matching Linux glibc C compiler. For repeat builds use the same compiler/sysroot,
+build environment and `umask 022`. On Linux amd64, for example:
+
+```bash
+mise run check
+mise run compile
+mise run test
+mise run race
+mise run vuln
+mise exec -- go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./codex-quota-rotation
+export VERSION=0.1.0-quota.1 ARCH=amd64 PLUGIN_COMMIT="$(git rev-parse HEAD)"
+umask 022
+mise run package:quota-rotation
+HOST_CGO=/tmp/cpa-hosts/linux_amd64/cpa-cgo \
+  HOST_PUREGO=/tmp/cpa-hosts/linux_amd64/cpa-purego mise run smoke:quota-rotation
+```
+
+The package is `dist/quota-rotation/$VERSION/linux_$ARCH/codex-quota-rotation_${VERSION}_linux_${ARCH}.zip`
+with `codex-quota-rotation.so` at the archive root (ABI 1, plugin schema 7).
+Run `sha256sum -c checksums.txt` inside that target directory before extracting
+for deployment. After successful smoke, retain the updated manifest and
+`BUILDINFO.json` together with the exact ZIP. The manifest detects corruption;
+verify it against a trusted copy when transferring the archive.
+
+Build the clean CPA host pair as above from the intended deployment revision.
+The observer was written against CPA `c170307300982e3c55235d1d63524fb7ca00e10c`;
+qualify the exact target host revision and architecture, not just any schema-7
+host. Run smoke in an isolated environment with only loopback network access.
+For Linux arm64, use `ARCH=arm64` and matching host paths; on Linux amd64
+also use `CC=aarch64-linux-gnu-gcc` for the build and the QEMU/sysroot above for
+smoke. Smoke verifies the archive before running each loader on a disposable
+loopback CPA server with a synthetic management key and empty auth directory.
+It checks registration at the packaged version, a read-only report via CPA's
+local credential list, no key in logs, and clean shutdown. On a native target,
+it also tests active routing with synthetic accounts on both loaders. Run this
+gate with the network isolated (loopback only). Successful fixture smoke is not live-provider
+qualification or evidence of compatibility with a different host or libc.
+
 Bedrock, Kiro, CodeBuddy, Kilo, Copilot, Devin, and Qoder work is preserved on a
 local qualification branch, excluded from shipped main and artifacts until
 in-flight async shutdown and provider-specific smoke qualification are complete.
 GitLab/iFlow remain unintegrated partial work. The existing usage plugin is
 excluded for the documented raw-identifier privacy blocker.
+
+The [quota rotation plugin](codex-quota-rotation/README.md) is report-only by
+default. Its opt-in scheduler handles Codex and Claude requests. Verify
+scheduler exclusivity before enabling active mode on the pinned CPA host.
