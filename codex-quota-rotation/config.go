@@ -21,15 +21,17 @@ const (
 )
 
 type observerConfig struct {
-	Endpoint     *url.URL
-	PollInterval time.Duration
-	Policy       quotarotation.Config
-	Active       bool
-	HardFloorPct *float64
+	SolUltrafastIDs map[string]bool
+	Endpoint        *url.URL
+	PollInterval    time.Duration
+	Policy          quotarotation.Config
+	Active          bool
+	HardFloorPct    *float64
 }
 
 func parseConfig(raw []byte) (observerConfig, error) {
 	var input struct {
+		SolUltrafastIDs    []string                      `yaml:"sol_ultrafast_ids"`
 		Enabled            bool                          `yaml:"enabled"`
 		Observe            bool                          `yaml:"observe"`
 		Active             bool                          `yaml:"active"`
@@ -47,6 +49,19 @@ func parseConfig(raw []byte) (observerConfig, error) {
 	}
 	if !input.Enabled {
 		return observerConfig{}, nil
+	}
+	var ultra map[string]bool
+	if input.SolUltrafastIDs != nil {
+		if !input.Active || len(input.SolUltrafastIDs) == 0 {
+			return observerConfig{}, errors.New("sol_ultrafast_ids requires active mode and at least one credential ID")
+		}
+		ultra = make(map[string]bool, len(input.SolUltrafastIDs))
+		for _, id := range input.SolUltrafastIDs {
+			if id == "" || id != strings.TrimSpace(id) || ultra[id] {
+				return observerConfig{}, errors.New("invalid or duplicate sol_ultrafast_ids entry")
+			}
+			ultra[id] = true
+		}
 	}
 	if input.Active && (!input.Observe || !input.SchedulerExclusive) {
 		return observerConfig{}, errors.New("active requires observe and a verified scheduler_exclusive attestation")
@@ -111,10 +126,11 @@ func parseConfig(raw []byte) (observerConfig, error) {
 		windowReserves[id] = normalized
 	}
 	return observerConfig{
-		Endpoint:     endpoint,
-		PollInterval: interval,
-		Active:       input.Active,
-		HardFloorPct: input.HardFloorPct,
+		SolUltrafastIDs: ultra,
+		Endpoint:        endpoint,
+		PollInterval:    interval,
+		Active:          input.Active,
+		HardFloorPct:    input.HardFloorPct,
 		Policy: quotarotation.Config{
 			DefaultReservePct: &defaultReserve,
 			AccountReservePct: input.AccountReservePct,

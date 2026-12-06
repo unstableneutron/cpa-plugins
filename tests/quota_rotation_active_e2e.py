@@ -139,7 +139,7 @@ auth-dir: "{root / 'auths'}"
 api-keys:
   client: [fixture-client]
   codex:
-{group("codex", "ca", 10, (MAIN, ALT, MIXED, "warm-ca"))}{group("codex", "cb", 1, (MAIN, ALT, MIXED, "warm-cb"))}  claude:
+{group("codex", "ca", 10, (MAIN, ALT, MIXED, "gpt-6.2-sol", "warm-ca"))}{group("codex", "cb", 1, (MAIN, ALT, MIXED, "gpt-6.2-sol", "warm-cb"))}  claude:
 {group("claude", "aa", 10, (FABLE, CLAUDE_ALT))}{group("claude", "ab", 1, (FABLE, CLAUDE_ALT, "warm-ab"))}  openai-compatibility:
 {group("compat", "compat", 0, (OTHER, MIXED))}request-retry: 0
 remote-management:
@@ -153,6 +153,7 @@ plugins:
       observe: true
       active: true
       scheduler_exclusive: true
+      sol_ultrafast_ids: ["{fixture_auth_id(base, 'codex', 'cb')}"]
       management_url: {base}
       poll_interval: 10s
       default_reserve_pct: 1
@@ -213,10 +214,12 @@ def qualify(host, library):
         def refreshed(after):
             ready(lambda: refresh_count() > after, "active snapshot not published")
 
-        def picks(model, expected, session="session-one", endpoint="/v1/responses", status=200):
+        def picks(model, expected, session="session-one", endpoint="/v1/responses", status=200, tier=None):
             with upstream.lock:
                 before = len(upstream.seen)
             body = {"model": model}
+            if tier:
+                body["service_tier"] = tier
             if endpoint == "/v1/responses":
                 body["input"] = "loopback fixture"
             else:
@@ -235,6 +238,7 @@ def qualify(host, library):
         try:
             ready(models_ready, "fixture models not registered")
             refreshed(0)
+            picks("gpt-6.2-sol", ["cb"], session="ultrafast", tier="ultrafast")
             poll = refresh_count()
             picks("warm-ca", ["ca"])
             picks("warm-cb", ["cb"])

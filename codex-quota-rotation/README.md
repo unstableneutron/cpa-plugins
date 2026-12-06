@@ -1,3 +1,12 @@
+# Sol Ultrafast credential selection
+
+In active mode, set `sol_ultrafast_ids` to a nonempty list of exact CPA
+credential IDs eligible for Codex `gpt-6.2-sol` with `service_tier: ultrafast`.
+Omit the setting to retain normal routing. Quota and host eligibility still
+apply within the list. An incompatible pin requires a new session with full
+context; an unavailable pool does not fall back to another credential.
+Use per-turn scheduling, not experimental Codex duplex response steering,
+which can retain a credential across turns without calling the scheduler.
 # Codex and Claude quota rotation
 
 This native CPA plugin is **report-only by default**. When explicitly enabled

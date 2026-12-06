@@ -10,6 +10,33 @@ import (
 	"github.com/unstableneutron/cpa-plugins/internal/quotarotation"
 )
 
+func TestSolUltrafastGate(t *testing.T) {
+	const base = "enabled: true\nobserve: true\nactive: true\nscheduler_exclusive: true\nmanagement_url: http://127.0.0.1:8317\n"
+	cfg, err := parseConfig([]byte(base + "sol_ultrafast_ids: [pro]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1800000000, 0)
+	s := newRequestScheduler(cfg)
+	const pair = `[{"Provider":"codex","ID":"business","Priority":100},{"Provider":"codex","ID":"pro"}]`
+	for _, tt := range []struct {
+		tier, pin, candidates, want string
+		status                      int
+	}{
+		{"ultrafast", "", pair, "pro", 0},
+		{"ultrafast", "pro", pair, "pro", 0},
+		{"ultrafast", "business", pair, "", 409},
+		{"ultrafast", "", `[{"Provider":"codex","ID":"business"}]`, "", 429},
+		{"priority", "business", pair, "", 0},
+		{"auto", "", pair, "", 0},
+	} {
+		raw := fmt.Sprintf(`{"Model":"gpt-6.2-sol","Providers":["codex"],"Options":{"Metadata":{"service_tier":%q,"pinned_auth_id":%q}},"Candidates":%s}`, tt.tier, tt.pin, tt.candidates)
+		got, failure := s.pick(json.RawMessage(raw), now)
+		if got.AuthID != tt.want || got.Handled != (tt.want != "") || (failure != nil) != (tt.status != 0) || (failure != nil && (failure.HTTPStatus != tt.status || failure.Scope != "request")) {
+			t.Fatalf("%s: %+v %v", raw, got, failure)
+		}
+	}
+}
 func TestActiveManifestRequiresSchedulerExclusive(t *testing.T) {
 	base := "enabled: true\nobserve: true\nactive: true\nmanagement_url: http://127.0.0.1:8317\n"
 	if _, err := parseConfig([]byte(base)); err == nil {

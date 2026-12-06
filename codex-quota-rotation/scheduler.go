@@ -40,15 +40,17 @@ type stickyEntry struct {
 }
 
 type requestScheduler struct {
-	config   quotarotation.RequestConfig
-	snapshot atomic.Pointer[credentialSnapshot]
-	mu       sync.Mutex
-	sticky   map[[32]byte]*list.Element
-	lru      list.List
+	solUltrafastIDs map[string]bool
+	config          quotarotation.RequestConfig
+	snapshot        atomic.Pointer[credentialSnapshot]
+	mu              sync.Mutex
+	sticky          map[[32]byte]*list.Element
+	lru             list.List
 }
 
 func newRequestScheduler(cfg observerConfig) *requestScheduler {
 	return &requestScheduler{
+		solUltrafastIDs: cfg.SolUltrafastIDs,
 		config: quotarotation.RequestConfig{
 			MaxAge: cfg.Policy.MaxAge, SoftReservePct: cfg.Policy.DefaultReservePct, HardFloorPct: cfg.HardFloorPct,
 			AccountReservePct: cfg.Policy.AccountReservePct, WindowReservePct: cfg.Policy.WindowReservePct,
@@ -70,9 +72,6 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 		return pass, nil
 	}
 	snapshot := s.snapshot.Load()
-	if snapshot == nil {
-		return pass, nil
-	}
 	var req schedulerPickRequest
 	if err := json.Unmarshal(raw, &req); err != nil || strings.TrimSpace(req.Model) == "" || len(req.Candidates) == 0 {
 		return pass, nil
@@ -80,18 +79,36 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 	// Normal inference enters CPA's mixed entry point even with one provider.
 	// Require the full route list, not just the providers left among candidates.
 	if len(req.Providers) != 1 || !rotationProvider(req.Providers[0]) ||
-		(req.Provider != "" && req.Provider != req.Providers[0]) || metadataString(req.Options.Metadata, "pinned_auth_id") != "" {
+		(req.Provider != "" && req.Provider != req.Providers[0]) {
 		return pass, nil
 	}
 	provider := req.Providers[0]
+	restricted := s.solUltrafastIDs != nil && provider == "codex" && req.Model == "gpt-6.2-sol" &&
+		metadataString(req.Options.Metadata, "service_tier") == "ultrafast"
+	pin := metadataString(req.Options.Metadata, "pinned_auth_id")
+	if restricted && pin != "" && !s.solUltrafastIDs[pin] {
+		return pass, &nativeabi.Error{Code: "sol_ultrafast_pin_ineligible", Message: "Sol Ultrafast requires another credential; reconnect with full context", HTTPStatus: http.StatusConflict, Scope: "request"}
+	}
+	if !restricted && (pin != "" || snapshot == nil) {
+		return pass, nil
+	}
 	candidates := make([]quotarotation.RequestAccount, 0, len(req.Candidates))
 	seen := make(map[string]bool, len(req.Candidates))
 	for _, c := range req.Candidates {
+		if restricted && (c.Provider != provider || !s.solUltrafastIDs[c.ID] || (pin != "" && pin != c.ID)) {
+			continue
+		}
 		if c.Provider != provider || c.ID == "" || strings.TrimSpace(c.ID) != c.ID || seen[c.ID] {
+			if restricted {
+				continue
+			}
 			return pass, nil
 		}
 		seen[c.ID] = true
-		e := snapshot.Routing[credentialKey{provider, c.ID}]
+		var e quotaEvidence
+		if snapshot != nil {
+			e = snapshot.Routing[credentialKey{provider, c.ID}]
+		}
 		account := quotarotation.RequestAccount{
 			ID: c.ID, Provider: provider, Priority: c.Priority, Disabled: c.Status == "disabled" || e.Disabled, Windows: e.Windows,
 		}
@@ -123,10 +140,10 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 			actionable = true
 		}
 	}
-	if !actionable {
+	if !actionable && !restricted {
 		return pass, nil
 	}
-	if decision.Reason == "no_eligible_account" {
+	if decision.Reason == "no_eligible_account" || (restricted && !seen[decision.AccountID]) {
 		// The host's SchedulerPickResponse.Reject does not carry an HTTP status.
 		// A native request-scoped error keeps this 429 distinct from auth state.
 		return pass, &nativeabi.Error{
