@@ -35,6 +35,27 @@ func TestHandleIngressPreservesEscapedPathAndRawQuery(t *testing.T) {
 	}
 }
 
+func TestHandleIngressEscapesDecodedPathWhenEscapedPathIsMissing(t *testing.T) {
+	t.Parallel()
+	h := newHandler()
+	result, callErr := h.Call(methodIngressHandle, mustJSON(t, ingressRequest{
+		Path:           "/backend-api/files/a?b#c% d",
+		RawQuery:       "cursor=a%2Bb",
+		Headers:        map[string][]string{accountIDHeader: {"acct"}},
+		PresentHeaders: []string{"Authorization"},
+	}))
+	if callErr != nil {
+		t.Fatal(callErr)
+	}
+	resp := result.(ingressResponse)
+	if !resp.Handled || resp.Plan == nil {
+		t.Fatalf("response = %#v, want handled plan", resp)
+	}
+	if got, want := resp.Plan.UpstreamURL, "https://chatgpt.com/backend-api/files/a%3Fb%23c%25%20d?cursor=a%2Bb"; got != want {
+		t.Fatalf("upstream URL = %q, want %q", got, want)
+	}
+}
+
 func TestHandleIngressRejectsIneligibleRequests(t *testing.T) {
 	tests := []struct {
 		name string
@@ -89,10 +110,19 @@ func TestRegistrationUsesConfiguredOriginAndBasePath(t *testing.T) {
 }
 
 func TestRegisterRejectsUnsafeBaseURL(t *testing.T) {
-	h := newHandler()
-	_, callErr := h.Call(nativeabi.MethodPluginRegister, mustJSON(t, lifecycleRequest{ConfigYAML: []byte("base-url: file:///etc/passwd\n")}))
-	if callErr == nil || callErr.Code != "invalid_config" {
-		t.Fatalf("error = %#v, want invalid_config", callErr)
+	t.Parallel()
+	for _, tc := range []struct{ name, baseURL string }{
+		{"unsupported scheme", "file:///etc/passwd"},
+		{"query", "https://example.test/root?x=1"},
+		{"empty query", "https://example.test/root?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHandler()
+			_, callErr := h.Call(nativeabi.MethodPluginRegister, mustJSON(t, lifecycleRequest{ConfigYAML: []byte("base-url: \"" + tc.baseURL + "\"\n")}))
+			if callErr == nil || callErr.Code != "invalid_config" {
+				t.Fatalf("error = %#v, want invalid_config", callErr)
+			}
+		})
 	}
 }
 
@@ -176,6 +206,7 @@ func TestCodexModelsHostURLMustBeLiteralLoopback(t *testing.T) {
 		"http://127.0.0.1",
 		"http://127.0.0.1:8317/v1",
 		"http://127.0.0.1:8317/?x=1",
+		"http://127.0.0.1:8317/?",
 		"http://user:pass@127.0.0.1:8317",
 	} {
 		t.Run(raw, func(t *testing.T) {

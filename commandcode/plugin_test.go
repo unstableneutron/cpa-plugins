@@ -314,6 +314,191 @@ func TestExecuteStreamContinuesPauseTurnWithoutClientSession(t *testing.T) {
 	}
 }
 
+func TestExecuteStreamQuiesceCancelsUpstreamErrorBodyRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		continuation bool
+	}{
+		{name: "initial response"},
+		{name: "continuation response", continuation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			readStarted := make(chan struct{})
+			releaseRead := make(chan struct{})
+			release := sync.OnceFunc(func() { close(releaseRead) })
+			t.Cleanup(release)
+			openReturned := make(chan *nativeabi.Error, 1)
+			outputClosed := make(chan string, 1)
+			opens := 0
+			var mu sync.Mutex
+			closes := make(map[string]int)
+			var runtime nativeabi.Runtime
+			if err := runtime.Initialize(nil, func(method string, request []byte) ([]byte, int) {
+				result := any(struct{}{})
+				streamID := gjson.GetBytes(request, "stream_id").String()
+				switch method {
+				case nativeabi.MethodHostHTTPDoStream:
+					opens++
+					if tc.continuation && opens == 1 {
+						result = streamHTTPResponse{StatusCode: 200, StreamID: "pause"}
+					} else {
+						result = streamHTTPResponse{StatusCode: 403, StreamID: "error-body"}
+					}
+				case nativeabi.MethodHostHTTPStreamRead:
+					if streamID == "pause" {
+						result = streamReadResponse{Payload: []byte("{\"type\":\"finish\",\"finishReason\":\"pause_turn\"}\n"), Done: true}
+					} else {
+						close(readStarted)
+						<-releaseRead
+						result = streamReadResponse{Error: "stream canceled"}
+					}
+				case nativeabi.MethodHostHTTPStreamClose:
+					mu.Lock()
+					closes[streamID]++
+					mu.Unlock()
+					if streamID == "error-body" {
+						release()
+					}
+				case nativeabi.MethodHostStreamClose:
+					outputClosed <- gjson.GetBytes(request, "failure.code").String()
+				}
+				return mustJSON(nativeabi.Envelope{OK: true, Result: mustJSON(result)}), 0
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p := &plugin{runtime: &runtime}
+			go func() {
+				_, err := p.executeStream(executorRequest{Model: "gpt-5.5", Payload: []byte(`{"messages":[]}`), AuthAttributes: map[string]string{"api_key": "fixture"}, StreamID: "downstream"})
+				openReturned <- err
+			}()
+			select {
+			case <-readStarted:
+			case <-time.After(time.Second):
+				t.Fatal("upstream error body read did not start")
+			}
+			quiesced := make(chan struct{})
+			go func() {
+				p.quiesce()
+				close(quiesced)
+			}()
+			select {
+			case <-quiesced:
+			case <-time.After(time.Second):
+				t.Fatal("quiesce did not close the upstream error body to unblock the read")
+			}
+			callErr := <-openReturned
+			if tc.continuation {
+				if callErr != nil {
+					t.Fatal(callErr)
+				}
+				select {
+				case code := <-outputClosed:
+					if code != "plugin_quiescing" {
+						t.Errorf("stream failure = %q, want plugin_quiescing", code)
+					}
+				default:
+					t.Fatal("quiesce returned before output closed")
+				}
+				if closes["pause"] != 1 {
+					t.Errorf("paused stream closed %d times, want 1", closes["pause"])
+				}
+			} else if callErr == nil || callErr.Code != "plugin_quiescing" {
+				t.Errorf("stream failure = %+v, want plugin_quiescing", callErr)
+			}
+			if closes["error-body"] != 1 {
+				t.Errorf("error body closed %d times, want 1", closes["error-body"])
+			}
+		})
+	}
+}
+
+func TestExecuteStreamSetupPanicReleasesUpstreamAndWorkerSlot(t *testing.T) {
+	t.Parallel()
+	var runtime nativeabi.Runtime
+	p := &plugin{runtime: &runtime}
+	var closedID string
+	if err := runtime.Initialize(p, func(method string, request []byte) ([]byte, int) {
+		result := any(struct{}{})
+		switch method {
+		case nativeabi.MethodHostHTTPDoStream:
+			result = streamHTTPResponse{StatusCode: 403, StreamID: "error-body"}
+		case nativeabi.MethodHostHTTPStreamRead:
+			panic("fixture panic")
+		case nativeabi.MethodHostHTTPStreamClose:
+			closedID = gjson.GetBytes(request, "stream_id").String()
+		}
+		return mustJSON(nativeabi.Envelope{OK: true, Result: mustJSON(result)}), 0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	request := executorRequest{Model: "gpt-5.5", Payload: []byte(`{"messages":[]}`), AuthAttributes: map[string]string{"api_key": "fixture"}, StreamID: "downstream"}
+	response, status := runtime.Call("executor.execute_stream", mustJSON(request))
+	if code := gjson.GetBytes(response, "error.code").String(); status == 0 || code != "plugin_panic" {
+		t.Fatalf("execute_stream = %s (%d), want plugin_panic", response, status)
+	}
+	if closedID != "error-body" {
+		t.Fatalf("closed stream = %q, want error-body", closedID)
+	}
+	quiesced := make(chan struct{})
+	go func() {
+		p.quiesce()
+		close(quiesced)
+	}()
+	select {
+	case <-quiesced:
+	case <-time.After(time.Second):
+		t.Fatal("quiesce could not drain failed stream setup")
+	}
+}
+
+func TestExecuteStreamReportsRejectedDone(t *testing.T) {
+	t.Parallel()
+	closed := make(chan *nativeabi.Error, 1)
+	want := &nativeabi.Error{Code: "canceled", Message: "stream canceled", HTTPStatus: 499, Scope: "request"}
+	var runtime nativeabi.Runtime
+	if err := runtime.Initialize(nil, func(method string, request []byte) ([]byte, int) {
+		result := any(struct{}{})
+		switch method {
+		case nativeabi.MethodHostHTTPDoStream:
+			result = streamHTTPResponse{StatusCode: 200, StreamID: "upstream"}
+		case nativeabi.MethodHostHTTPStreamRead:
+			result = streamReadResponse{Payload: []byte("{\"type\":\"finish\",\"finishReason\":\"stop\"}\n"), Done: true}
+		case nativeabi.MethodHostStreamEmit:
+			var emit nativeabi.StreamEmitRequest
+			if err := json.Unmarshal(request, &emit); err != nil {
+				t.Error(err)
+			}
+			if string(emit.Payload) == "[DONE]" {
+				return mustJSON(nativeabi.Envelope{Error: want}), 1
+			}
+		case nativeabi.MethodHostStreamClose:
+			var closeRequest nativeabi.StreamCloseRequest
+			if err := json.Unmarshal(request, &closeRequest); err != nil {
+				t.Error(err)
+			}
+			closed <- closeRequest.Failure
+		}
+		return mustJSON(nativeabi.Envelope{OK: true, Result: mustJSON(result)}), 0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := &plugin{runtime: &runtime}
+	_, err := p.executeStream(executorRequest{Model: "gpt-5.5", Payload: []byte(`{"messages":[]}`), AuthAttributes: map[string]string{"api_key": "fixture"}, StreamID: "downstream"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-closed:
+		if got == nil || *got != *want {
+			t.Fatalf("stream failure = %+v, want %+v", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("output did not close")
+	}
+}
+
 func TestUpstreamFailureScopesAndRetryHint(t *testing.T) {
 	f := upstreamFailure(429, "limited", map[string][]string{"Retry-After": {"2"}})
 	if f.Scope != "credential" || !f.Retryable || f.RetryAfterMS == nil || *f.RetryAfterMS != 2000 {
@@ -371,7 +556,7 @@ func TestOpenPreservesStructuredHTTPFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, got := (&plugin{runtime: &runtime}).open(executorRequest{}, preparedRequest{})
+	_, got := (&plugin{runtime: &runtime}).open(executorRequest{}, preparedRequest{}, nil)
 	if got == nil || got.Code != "unsupported_model" || got.Scope != "model" || got.Retryable || got.HTTPStatus != 400 || got.Message != body || reads != 1 {
 		t.Fatalf("failure=%+v reads=%d", got, reads)
 	}

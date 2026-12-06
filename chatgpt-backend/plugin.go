@@ -231,7 +231,7 @@ func normalizeBaseURL(raw string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", "", &url.Error{Op: "parse", URL: raw, Err: errInvalidBaseURL{}}
 	}
 	origin := parsed.Scheme + "://" + parsed.Host
@@ -249,7 +249,7 @@ func normalizeLoopbackOrigin(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if parsed.Scheme != "http" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Trim(parsed.Path, "/") != "" {
+	if parsed.Scheme != "http" || parsed.User != nil || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Trim(parsed.Path, "/") != "" {
 		return "", errNotLoopbackOrigin{}
 	}
 	ip := net.ParseIP(parsed.Hostname())
@@ -276,7 +276,7 @@ func (h *handler) handleIngress(req ingressRequest) ingressResponse {
 	}
 	escapedPath := req.EscapedPath
 	if escapedPath == "" {
-		escapedPath = req.Path
+		escapedPath = (&url.URL{Path: req.Path}).EscapedPath()
 	}
 	h.mu.RLock()
 	upstreamURL := h.baseURL + ensureLeadingSlash(escapedPath)

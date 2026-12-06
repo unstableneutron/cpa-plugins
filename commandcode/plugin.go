@@ -22,6 +22,7 @@ var pluginRuntime nativeabi.Runtime
 type plugin struct {
 	runtime *nativeabi.Runtime
 
+	quiesceMu   sync.Mutex
 	lifecycleMu sync.Mutex
 	quiescing   bool
 	streams     map[*asyncStream]string
@@ -228,19 +229,31 @@ func (p *plugin) prepare(request executorRequest) (preparedRequest, *nativeabi.E
 	}, nil
 }
 
-func (p *plugin) open(request executorRequest, prepared preparedRequest) (streamHTTPResponse, *nativeabi.Error) {
+func (p *plugin) open(request executorRequest, prepared preparedRequest, active *asyncStream) (streamHTTPResponse, *nativeabi.Error) {
 	var response streamHTTPResponse
 	if err := p.runtime.HostCall(nativeabi.MethodHostHTTPDoStream, httpRequest{HostCallbackID: request.HostCallbackID, Method: http.MethodPost, URL: prepared.Target, Headers: prepared.Headers, Body: prepared.Body}, &response); err != nil {
-		return response, failure(err)
+		return streamHTTPResponse{}, failure(err)
+	}
+	// The error body can block on a host read just like a successful stream.
+	if active != nil && !p.setAsyncStreamUpstream(active, response.StreamID) {
+		p.closeHTTPStream(response.StreamID)
+		return streamHTTPResponse{}, quiescingFailure()
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if active == nil {
+			defer p.closeHTTPStream(response.StreamID)
+		} else {
+			defer p.closeAsyncStreamUpstream(active)
+		}
 		message := fmt.Sprintf("CommandCode upstream returned HTTP %d", response.StatusCode)
 		reader := &hostStreamReader{runtime: p.runtime, streamID: response.StreamID}
 		if body, err := io.ReadAll(io.LimitReader(reader, 1<<20)); err == nil && strings.TrimSpace(string(body)) != "" {
 			message = strings.TrimSpace(string(body))
 		}
-		p.closeHTTPStream(response.StreamID)
-		return response, upstreamFailure(response.StatusCode, message, response.Headers)
+		if active != nil && p.asyncStreamCanceled(active) {
+			return streamHTTPResponse{}, quiescingFailure()
+		}
+		return streamHTTPResponse{}, upstreamFailure(response.StatusCode, message, response.Headers)
 	}
 	return response, nil
 }
@@ -250,7 +263,7 @@ func (p *plugin) execute(request executorRequest) (any, *nativeabi.Error) {
 	if prepareErr != nil {
 		return nil, prepareErr
 	}
-	response, openErr := p.open(request, prepared)
+	response, openErr := p.open(request, prepared, nil)
 	if openErr != nil {
 		return nil, openErr
 	}
@@ -266,7 +279,7 @@ func (p *plugin) execute(request executorRequest) (any, *nativeabi.Error) {
 		}
 		p.closeHTTPStream(response.StreamID)
 		resetCommandCodeContinuationState(state)
-		response, openErr = p.open(request, prepared)
+		response, openErr = p.open(request, prepared, nil)
 		if openErr != nil {
 			return nil, openErr
 		}
@@ -279,21 +292,21 @@ func (p *plugin) executeStream(request executorRequest) (any, *nativeabi.Error) 
 	if beginErr != nil {
 		return nil, beginErr
 	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			p.finishAsyncStream(active)
+		}
+	}()
 	prepared, prepareErr := p.prepare(request)
 	if prepareErr != nil {
-		p.finishAsyncStream(active)
 		return nil, prepareErr
 	}
-	response, openErr := p.open(request, prepared)
+	response, openErr := p.open(request, prepared, active)
 	if openErr != nil {
-		p.finishAsyncStream(active)
 		return nil, openErr
 	}
-	if !p.setAsyncStreamUpstream(active, response.StreamID) {
-		p.closeHTTPStream(response.StreamID)
-		p.finishAsyncStream(active)
-		return nil, quiescingFailure()
-	}
+	handedOff = true
 	go func() {
 		defer p.finishAsyncStream(active)
 		defer func() {
@@ -307,9 +320,9 @@ func (p *plugin) executeStream(request executorRequest) (any, *nativeabi.Error) 
 }
 
 func (p *plugin) stream(request executorRequest, prepared preparedRequest, active *asyncStream, response streamHTTPResponse) {
+	defer p.closeAsyncStreamUpstream(active)
 	state := newCommandCodeStreamState(request.Model)
 	state.toolSchemas = commandCodeToolSchemasFromPayload(request.Payload)
-	defer func() { p.closeHTTPStream(response.StreamID) }()
 	for continuation := 0; ; continuation++ {
 		reader := &hostStreamReader{runtime: p.runtime, streamID: response.StreamID}
 		errRead := commandCodeReadLines(reader, func(line []byte) error {
@@ -342,25 +355,23 @@ func (p *plugin) stream(request executorRequest, prepared preparedRequest, activ
 			}
 			break
 		}
-		p.closeHTTPStream(response.StreamID)
+		p.closeAsyncStreamUpstream(active)
 		resetCommandCodeContinuationState(state)
 		if p.asyncStreamCanceled(active) {
 			p.closeOutput(request.StreamID, quiescingFailure())
 			return
 		}
 		var openErr *nativeabi.Error
-		response, openErr = p.open(request, prepared)
+		response, openErr = p.open(request, prepared, active)
 		if openErr != nil {
 			p.closeOutput(request.StreamID, openErr)
 			return
 		}
-		if !p.setAsyncStreamUpstream(active, response.StreamID) {
-			p.closeHTTPStream(response.StreamID)
-			p.closeOutput(request.StreamID, quiescingFailure())
-			return
-		}
 	}
-	_ = p.runtime.HostCall(nativeabi.MethodHostStreamEmit, nativeabi.StreamEmitRequest{StreamID: request.StreamID, Payload: []byte("[DONE]")}, nil)
+	if err := p.runtime.HostCall(nativeabi.MethodHostStreamEmit, nativeabi.StreamEmitRequest{StreamID: request.StreamID, Payload: []byte("[DONE]")}, nil); err != nil {
+		p.closeOutput(request.StreamID, failure(err))
+		return
+	}
 	p.closeOutput(request.StreamID, nil)
 }
 
@@ -399,6 +410,16 @@ func (p *plugin) asyncStreamCanceled(active *asyncStream) bool {
 	return p.quiescing || !exists
 }
 
+func (p *plugin) closeAsyncStreamUpstream(active *asyncStream) {
+	p.lifecycleMu.Lock()
+	streamID := p.streams[active]
+	if streamID != "" {
+		p.streams[active] = ""
+	}
+	p.lifecycleMu.Unlock()
+	p.closeHTTPStream(streamID)
+}
+
 func (p *plugin) finishAsyncStream(active *asyncStream) {
 	p.lifecycleMu.Lock()
 	if _, exists := p.streams[active]; !exists {
@@ -411,12 +432,17 @@ func (p *plugin) finishAsyncStream(active *asyncStream) {
 }
 
 func (p *plugin) quiesce() {
+	// Other lifecycle calls must wait for both the host closes and the workers.
+	p.quiesceMu.Lock()
+	defer p.quiesceMu.Unlock()
+
 	p.lifecycleMu.Lock()
 	p.quiescing = true
 	streamIDs := make([]string, 0, len(p.streams))
-	for _, streamID := range p.streams {
+	for active, streamID := range p.streams {
 		if streamID != "" {
 			streamIDs = append(streamIDs, streamID)
+			p.streams[active] = ""
 		}
 	}
 	p.lifecycleMu.Unlock()
@@ -427,6 +453,9 @@ func (p *plugin) quiesce() {
 }
 
 func (p *plugin) resume() {
+	p.quiesceMu.Lock()
+	defer p.quiesceMu.Unlock()
+
 	p.lifecycleMu.Lock()
 	p.quiescing = false
 	p.lifecycleMu.Unlock()
