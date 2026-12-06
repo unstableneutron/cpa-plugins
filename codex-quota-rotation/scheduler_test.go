@@ -17,26 +17,81 @@ func TestSolUltrafastGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1800000000, 0)
-	s := newRequestScheduler(cfg)
 	const pair = `[{"Provider":"codex","ID":"business","Priority":100},{"Provider":"codex","ID":"pro"}]`
 	for _, tt := range []struct {
-		tier, pin, candidates, want string
-		status                      int
+		name, model, tier, pin, candidates, want string
+		status                                   int
 	}{
-		{"ultrafast", "", pair, "pro", 0},
-		{"ultrafast", "pro", pair, "pro", 0},
-		{"ultrafast", "business", pair, "", 409},
-		{"ultrafast", "", `[{"Provider":"codex","ID":"business"}]`, "", 429},
-		{"priority", "business", pair, "", 0},
-		{"auto", "", pair, "", 0},
+		{"allowlisted", "gpt-6.2-sol", "ultrafast", "", pair, "pro", 0},
+		{"thinking suffix", "gpt-6.2-sol(high)", "ultrafast", "", pair, "pro", 0},
+		{"model casing and spaces", " GPT-6.2-SOL (xhigh) ", "ultrafast", "", pair, "pro", 0},
+		{"tier casing and spaces", "gpt-6.2-sol", " UltraFast\t", "", pair, "pro", 0},
+		{"eligible pin", "gpt-6.2-sol", "ultrafast", "pro", pair, "pro", 0},
+		{"ineligible pin", "gpt-6.2-sol", "ultrafast", "business", pair, "", http.StatusConflict},
+		{"empty eligible pool", "gpt-6.2-sol", "ultrafast", "", `[{"Provider":"codex","ID":"business"}]`, "", http.StatusTooManyRequests},
+		{"priority", "gpt-6.2-sol", "priority", "business", pair, "", 0},
+		{"auto", "gpt-6.2-sol", "auto", "", pair, "", 0},
+		{"different tier", "gpt-6.2-sol(high)", "ultra", "", pair, "", 0},
+		{"different model", "gpt-6.2-astra(high)", "ultrafast", "", pair, "", 0},
+		{"similar model", "gpt-6.2-sol-preview(high)", "ultrafast", "", pair, "", 0},
+		{"incomplete suffix", "gpt-6.2-sol(high", "ultrafast", "", pair, "", 0},
 	} {
-		raw := fmt.Sprintf(`{"Model":"gpt-6.2-sol","Providers":["codex"],"Options":{"Metadata":{"service_tier":%q,"pinned_auth_id":%q}},"Candidates":%s}`, tt.tier, tt.pin, tt.candidates)
-		got, failure := s.pick(json.RawMessage(raw), now)
-		if got.AuthID != tt.want || got.Handled != (tt.want != "") || (failure != nil) != (tt.status != 0) || (failure != nil && (failure.HTTPStatus != tt.status || failure.Scope != "request")) {
-			t.Fatalf("%s: %+v %v", raw, got, failure)
+		t.Run(tt.name, func(t *testing.T) {
+			s := newRequestScheduler(cfg)
+			raw := fmt.Sprintf(`{"Model":%q,"Providers":["codex"],"Options":{"Metadata":{"service_tier":%q,"pinned_auth_id":%q}},"Candidates":%s}`, tt.model, tt.tier, tt.pin, tt.candidates)
+			got, failure := s.pick(json.RawMessage(raw), now)
+			if got.AuthID != tt.want || got.Handled != (tt.want != "") || (failure != nil) != (tt.status != 0) || (failure != nil && (failure.HTTPStatus != tt.status || failure.Scope != "request")) {
+				t.Fatalf("pick = %+v, %v; want auth %q, status %d", got, failure, tt.want, tt.status)
+			}
+		})
+	}
+}
+
+func TestSolUltrafastUsesCanonicalQuotaScope(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	s := newRequestScheduler(observerConfig{
+		SolUltrafastIDs: map[string]bool{"pro": true},
+		Policy:          quotarotation.Config{MaxAge: time.Minute},
+	})
+	s.publish(&credentialSnapshot{Routing: map[credentialKey]quotaEvidence{
+		{"codex", "pro"}: {Windows: []quotarotation.RequestWindow{{
+			Model:  "gpt-6.2-sol",
+			Window: quotarotation.Window{Name: "weekly", ObservedAt: now, ResetAt: now.Add(time.Hour)},
+		}}},
+	}}, now)
+	raw := json.RawMessage(`{"Model":"gpt-6.2-sol(high)","Providers":["codex"],"Options":{"Metadata":{"service_tier":"ultrafast"}},"Candidates":[{"Provider":"codex","ID":"pro"}]}`)
+	if got, failure := s.pick(raw, now); got.Handled || got.AuthID != "" || failure == nil || failure.HTTPStatus != http.StatusTooManyRequests {
+		t.Fatalf("pick with exhausted Sol quota = %+v, %v; want 429", got, failure)
+	}
+}
+
+func TestSolUltrafastStickyPreferenceIsIsolated(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	s := newRequestScheduler(observerConfig{
+		SolUltrafastIDs: map[string]bool{"a": true, "b": true},
+		Policy:          quotarotation.Config{MaxAge: time.Minute},
+	})
+	quota := quotaEvidence{Windows: []quotarotation.RequestWindow{{Window: quotarotation.Window{
+		Name: "weekly", ObservedAt: now, ResetAt: now.Add(time.Hour), RemainingPct: 60,
+	}}}}
+	s.publish(&credentialSnapshot{Routing: map[credentialKey]quotaEvidence{
+		{"codex", "a"}: quota, {"codex", "b"}: quota,
+	}}, now)
+	const preferA = `[{"Provider":"codex","ID":"a","Priority":10},{"Provider":"codex","ID":"b"}]`
+	const preferB = `[{"Provider":"codex","ID":"a"},{"Provider":"codex","ID":"b","Priority":10}]`
+	for _, turn := range []struct{ model, tier, candidates, want string }{
+		{"gpt-6.2-sol", "auto", preferB, "b"},
+		{"gpt-6.2-sol", "ultrafast", preferA, "a"},
+		{"gpt-6.2-sol", "priority", preferA, "b"},
+		{"gpt-6.2-sol(high)", " UltraFast ", preferB, "a"},
+	} {
+		raw := fmt.Sprintf(`{"Model":%q,"Providers":["codex"],"Options":{"Metadata":{"service_tier":%q,"canonical_session_id":"session"}},"Candidates":%s}`, turn.model, turn.tier, turn.candidates)
+		if got, failure := s.pick(json.RawMessage(raw), now); failure != nil || !got.Handled || got.AuthID != turn.want {
+			t.Fatalf("pick %q at tier %q = %+v, %v; want auth %q", turn.model, turn.tier, got, failure, turn.want)
 		}
 	}
 }
+
 func TestActiveManifestRequiresSchedulerExclusive(t *testing.T) {
 	base := "enabled: true\nobserve: true\nactive: true\nmanagement_url: http://127.0.0.1:8317\n"
 	if _, err := parseConfig([]byte(base)); err == nil {
@@ -135,12 +190,12 @@ func TestRequestSchedulerLeavesPinnedMixedAndUnknownUnchanged(t *testing.T) {
 func TestStickyPreferenceEvictsLeastRecentlyUsed(t *testing.T) {
 	scheduler := newRequestScheduler(observerConfig{})
 	for i := range stickyCapacity {
-		key := stickyKey("codex", fmt.Sprint(i), nil)
+		key := stickyKey("codex", fmt.Sprint(i), nil, false)
 		scheduler.remember(key, "fixture", nil)
 	}
-	first, second := stickyKey("codex", "0", nil), stickyKey("codex", "1", nil)
+	first, second := stickyKey("codex", "0", nil, false), stickyKey("codex", "1", nil, false)
 	scheduler.remember(first, "fixture", scheduler.sticky[first])
-	scheduler.remember(stickyKey("claude", "0", nil), "fixture", nil)
+	scheduler.remember(stickyKey("claude", "0", nil, false), "fixture", nil)
 	if len(scheduler.sticky) != stickyCapacity || scheduler.lru.Len() != stickyCapacity ||
 		scheduler.sticky[first] == nil || scheduler.sticky[second] != nil {
 		t.Fatal("sticky preference cache failed to evict the least recently used entry")

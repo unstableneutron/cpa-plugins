@@ -14,7 +14,10 @@ import (
 	"github.com/unstableneutron/cpa-plugins/internal/quotarotation"
 )
 
-const stickyCapacity = 2048
+const (
+	stickyCapacity = 2048
+	codexSolModel  = "gpt-6.2-sol"
+)
 
 type schedulerPickRequest struct {
 	Provider  string
@@ -83,8 +86,12 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 		return pass, nil
 	}
 	provider := req.Providers[0]
-	restricted := s.solUltrafastIDs != nil && provider == "codex" && req.Model == "gpt-6.2-sol" &&
-		metadataString(req.Options.Metadata, "service_tier") == "ultrafast"
+	restricted := s.solUltrafastIDs != nil && provider == "codex" &&
+		strings.ToLower(metadataString(req.Options.Metadata, "service_tier")) == "ultrafast" && isCodexSolModel(req.Model)
+	model := req.Model
+	if restricted {
+		model = codexSolModel
+	}
 	pin := metadataString(req.Options.Metadata, "pinned_auth_id")
 	if restricted && pin != "" && !s.solUltrafastIDs[pin] {
 		return pass, &nativeabi.Error{Code: "sol_ultrafast_pin_ineligible", Message: "Sol Ultrafast requires another credential; reconnect with full context", HTTPStatus: http.StatusConflict, Scope: "request"}
@@ -120,7 +127,7 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 		candidates = append(candidates, account)
 	}
 
-	key := stickyKey(provider, req.Model, req.Options.Metadata)
+	key := stickyKey(provider, model, req.Options.Metadata, restricted)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, elem := "", s.sticky[key]
@@ -128,7 +135,7 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 		current = elem.Value.(stickyEntry).id
 	}
 	decision := quotarotation.DecideRequest(quotarotation.Request{
-		Now: now, Provider: provider, Model: req.Model, CurrentAccountID: current,
+		Now: now, Provider: provider, Model: model, CurrentAccountID: current,
 	}, candidates, s.config)
 	// No actionable quota evidence: preserve the configured host selector. If
 	// some candidates are known quota-blocked, do not delegate to an unfiltered
@@ -158,17 +165,30 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 	return schedulerPickResponse{Handled: true, AuthID: decision.AccountID}, nil
 }
 
+func isCodexSolModel(model string) bool {
+	// CPA 62f7593 auth routing strips the final parenthesized suffix without
+	// validating its contents; thinking validation belongs to the host.
+	model = strings.TrimSpace(model)
+	if open := strings.LastIndexByte(model, '('); open >= 0 && strings.HasSuffix(model, ")") {
+		model = strings.TrimSpace(model[:open])
+	}
+	return strings.ToLower(model) == codexSolModel
+}
+
 func metadataString(metadata map[string]json.RawMessage, key string) string {
 	return signalValue(metadata[key])
 }
 
-func stickyKey(provider, model string, metadata map[string]json.RawMessage) [32]byte {
-	identity := [5]string{provider, model, metadataString(metadata, "caller_scope")}
+func stickyKey(provider, model string, metadata map[string]json.RawMessage, solUltrafast bool) [32]byte {
+	identity := []string{provider, model, metadataString(metadata, "caller_scope"), "", ""}
 	for _, key := range []string{"canonical_session_id", "execution_session_id", "lcp_affinity_session_id", "derived_session_id"} {
 		if value := metadataString(metadata, key); value != "" {
 			identity[3], identity[4] = key, value
 			break
 		}
+	}
+	if solUltrafast {
+		identity = append(identity, "ultrafast")
 	}
 	// Structured encoding keeps the tuple unambiguous even for arbitrary IDs;
 	// the bounded map does not store the raw request's identity strings.
