@@ -75,6 +75,8 @@ func (c call) decide(matches []match, top map[string]json.RawMessage, headers ma
 								answers[q.key] = answer
 							} else {
 								retry = append(retry, q)
+								last = r.result
+								last.malformed = true
 							}
 						}
 						continue

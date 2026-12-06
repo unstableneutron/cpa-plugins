@@ -62,3 +62,33 @@ func TestBuildRejectsInvalidInputsBeforeRunningGo(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveOutputsRejectsDirectoryBeforeReplacingArchives(t *testing.T) {
+	t.Parallel()
+	for _, blocked := range []string{"b.zip", "checksums.txt"} {
+		t.Run(blocked, func(t *testing.T) {
+			t.Parallel()
+			staged, out := t.TempDir(), t.TempDir()
+			names := []string{"a.zip", "b.zip", "checksums.txt"}
+			for _, name := range names {
+				if err := os.WriteFile(filepath.Join(staged, name), []byte("new"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			original := filepath.Join(out, "a.zip")
+			if err := os.WriteFile(original, []byte("old"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(out, blocked), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := moveOutputs(staged, out, names); err == nil {
+				t.Fatal("expected an error for a directory at an output path")
+			}
+			if got, err := os.ReadFile(original); err != nil || string(got) != "old" {
+				t.Fatalf("previous archive = %q (%v), want it left intact", got, err)
+			}
+		})
+	}
+}

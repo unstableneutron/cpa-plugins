@@ -187,8 +187,8 @@ func (c call) forward(matches []match, body func(match) []byte) upstreamResult {
 
 func retryAfter(headers map[string][]string) time.Duration {
 	value := strings.TrimSpace(headerValue(headers, "Retry-After"))
-	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
-		return min(time.Duration(seconds)*time.Second, maxRetryAfter)
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds > 0 {
+		return time.Duration(min(seconds, int64(maxRetryAfter/time.Second))) * time.Second
 	}
 	return 0
 }
@@ -216,7 +216,8 @@ func clientResponse(result upstreamResult) directResponse {
 	case result.provider == "":
 		return errorResponse(http.StatusBadGateway, "upstream_error", "no_provider_attempted", "no provider could be attempted", "")
 	case result.malformed:
-		return errorResponse(http.StatusBadGateway, "upstream_error", "invalid_upstream_response", "provider returned a response without answers", result.provider)
+		return errorResponse(http.StatusBadGateway, "upstream_error", "invalid_upstream_response",
+			"provider did not answer all requested questions", result.provider)
 	case result.status == 0:
 		return errorResponse(http.StatusBadGateway, "upstream_error", "upstream_unavailable", "upstream request failed", result.provider)
 	}

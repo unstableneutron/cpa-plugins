@@ -5,6 +5,7 @@ package main
 import (
 	"archive/zip"
 	"crypto/sha256"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -64,6 +65,7 @@ func build(version, goos, goarch, out string, plugins []string) error {
 			fmt.Fprintln(os.Stderr, "remove build directory:", errRemove)
 		}
 	}()
+	names := make([]string, 0, len(plugins)+1)
 	var checksums []string
 	for _, id := range plugins {
 		library := filepath.Join(tmp, id+ext)
@@ -91,20 +93,44 @@ func build(version, goos, goarch, out string, plugins []string) error {
 			return errRead
 		}
 		checksums = append(checksums, fmt.Sprintf("%x  %s\n", sha256.Sum256(data), name))
+		names = append(names, name)
 	}
-	// Finish every build before replacing output archives or their checksum list.
-	for _, id := range plugins {
-		name := archiveName(id, version, goos, goarch)
-		if errRename := os.Rename(filepath.Join(tmp, name), filepath.Join(out, name)); errRename != nil {
-			return errRename
-		}
-		fmt.Println(filepath.Join(out, name))
-	}
+	// Stage the entire output set before replacing any previous artifacts.
+	const manifestName = "checksums.txt"
 	sort.Strings(checksums)
-	if errWrite := os.WriteFile(filepath.Join(tmp, "checksums.txt"), []byte(strings.Join(checksums, "")), 0o644); errWrite != nil {
+	if errWrite := os.WriteFile(filepath.Join(tmp, manifestName), []byte(strings.Join(checksums, "")), 0o644); errWrite != nil {
 		return errWrite
 	}
-	return os.Rename(filepath.Join(tmp, "checksums.txt"), filepath.Join(out, "checksums.txt"))
+	if err := moveOutputs(tmp, out, append(names, manifestName)); err != nil {
+		return err
+	}
+	for _, name := range names {
+		fmt.Println(filepath.Join(out, name))
+	}
+	return nil
+}
+
+func moveOutputs(staged, out string, names []string) error {
+	// A directory cannot be replaced by a file; catch all such conflicts before moving anything.
+	for _, name := range names {
+		path := filepath.Join(out, name)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return fmt.Errorf("output path is a directory: %s", path)
+		}
+	}
+	for _, name := range names {
+		if err := os.Rename(filepath.Join(staged, name), filepath.Join(out, name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func libraryExtension(goos, goarch string) (string, error) {
