@@ -187,33 +187,40 @@ func TestRequestSchedulerLeavesPinnedMixedAndUnknownUnchanged(t *testing.T) {
 	}
 }
 
-func TestSolUltrafastWeeklyResetForNewSessions(t *testing.T) {
+func TestWeeklyResetForNewSessions(t *testing.T) {
 	now := time.Unix(1800000000, 0)
-	s := newRequestScheduler(observerConfig{SolUltrafastIDs: map[string]bool{"a": true, "b": true}, Policy: quotarotation.Config{MaxAge: time.Hour}})
-	quota := func(weekly, short int) quotaEvidence {
-		var q quotaEvidence
-		for name, hours := range map[string]int{"weekly": weekly, "5h": short} {
-			q.Windows = append(q.Windows, quotarotation.RequestWindow{Window: quotarotation.Window{Name: name, ObservedAt: now, ResetAt: now.Add(time.Duration(hours) * time.Hour), RemainingPct: 50}})
-		}
-		return q
+	for _, route := range []struct{ provider, model, tier string }{
+		{"codex", codexSolModel, "ultrafast"}, {"codex", codexSolModel, "priority"},
+		{"codex", "gpt-6.2-astra", "priority"}, {"codex", codexSolModel, "auto"}, {"claude", "test-model", ""},
+	} {
+		t.Run(route.provider+"/"+route.model+"/"+route.tier, func(t *testing.T) {
+			s := newRequestScheduler(observerConfig{SolUltrafastIDs: map[string]bool{"a": true, "b": true}, Policy: quotarotation.Config{MaxAge: time.Hour}})
+			quota := func(weekly, short int) quotaEvidence {
+				var q quotaEvidence
+				for name, hours := range map[string]int{"weekly": weekly, "5h": short} {
+					q.Windows = append(q.Windows, quotarotation.RequestWindow{Window: quotarotation.Window{Name: name, ObservedAt: now, ResetAt: now.Add(time.Duration(hours) * time.Hour), RemainingPct: 50}})
+				}
+				return q
+			}
+			publish := func(a, b int) {
+				s.publish(&credentialSnapshot{Routing: map[credentialKey]quotaEvidence{{route.provider, "a"}: quota(a, 1), {route.provider, "b"}: quota(b, 3)}}, now)
+			}
+			pick := func(session, want string) {
+				t.Helper()
+				raw := fmt.Sprintf(`{"Model":%[1]q,"Providers":[%[2]q],"Options":{"Metadata":{"service_tier":%[3]q,"caller_scope":"same","canonical_session_id":%[4]q}},"Candidates":[{"Provider":%[2]q,"ID":"a"},{"Provider":%[2]q,"ID":"b"}]}`, route.model, route.provider, route.tier, session)
+				if got, err := s.pick(json.RawMessage(raw), now); err != nil || got.AuthID != want {
+					t.Fatalf("session %q: got %+v, %v; want %s", session, got, err, want)
+				}
+			}
+			publish(24, 96)
+			pick("old", "a")
+			pick("", "a")
+			publish(96, 24)
+			pick("old", "a")
+			pick("new", "b")
+			pick("", "b")
+		})
 	}
-	publish := func(a, b int) {
-		s.publish(&credentialSnapshot{Routing: map[credentialKey]quotaEvidence{{"codex", "a"}: quota(a, 1), {"codex", "b"}: quota(b, 3)}}, now)
-	}
-	pick := func(session, want string) {
-		t.Helper()
-		raw := fmt.Sprintf(`{"Model":"gpt-6.2-sol","Providers":["codex"],"Options":{"Metadata":{"service_tier":"ultrafast","caller_scope":"same","canonical_session_id":%q}},"Candidates":[{"Provider":"codex","ID":"a"},{"Provider":"codex","ID":"b"}]}`, session)
-		if got, err := s.pick(json.RawMessage(raw), now); err != nil || got.AuthID != want {
-			t.Fatalf("session %q: got %+v, %v; want %s", session, got, err, want)
-		}
-	}
-	publish(24, 96)
-	pick("old", "a")
-	pick("", "a")
-	publish(96, 24)
-	pick("old", "a")
-	pick("new", "b")
-	pick("", "b")
 }
 
 func TestStickyPreferenceEvictsLeastRecentlyUsed(t *testing.T) {

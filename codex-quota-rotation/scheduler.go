@@ -128,15 +128,14 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 	}
 
 	key, sessionBound := affinityKey(provider, model, req.Options.Metadata, restricted)
-	useSticky := !restricted || sessionBound
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, elem := "", s.sticky[key]
-	if useSticky && elem != nil {
+	if sessionBound && elem != nil {
 		current = elem.Value.(stickyEntry).id
 	}
 	decision := quotarotation.DecideRequest(quotarotation.Request{
-		Now: now, Provider: provider, Model: model, CurrentAccountID: current, PreferWeeklyReset: restricted,
+		Now: now, Provider: provider, Model: model, CurrentAccountID: current,
 	}, candidates, s.config)
 	// No actionable quota evidence: preserve the configured host selector. If
 	// some candidates are known quota-blocked, do not delegate to an unfiltered
@@ -162,7 +161,7 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 	if !seen[decision.AccountID] {
 		return pass, nil
 	}
-	if useSticky {
+	if sessionBound {
 		s.remember(key, decision.AccountID, elem)
 	}
 	return schedulerPickResponse{Handled: true, AuthID: decision.AccountID}, nil

@@ -260,8 +260,8 @@ func TestDecideRequestUsesEarliestComparableResetAmongTies(t *testing.T) {
 		a, b []RequestWindow
 		want string
 	}{
-		{"earliest comparable reset wins even if not weekly", []RequestWindow{window("weekly", "", 24), window("5h", "", 3)},
-			[]RequestWindow{window("weekly", "", 48), window("5h", "", 2)}, "b"},
+		{"shared weekly reset precedes shorter windows", []RequestWindow{window("weekly", "", 24), window("5h", "", 3)},
+			[]RequestWindow{window("weekly", "", 48), window("5h", "", 2)}, "a"},
 		{"ignore sooner incomparable names", []RequestWindow{window("weekly", "", 48), window("5h", "", 1)},
 			[]RequestWindow{window("weekly", "", 24)}, "b"},
 		{"same name different scope is incomparable", []RequestWindow{window("weekly", "", 48)},
@@ -269,7 +269,7 @@ func TestDecideRequestUsesEarliestComparableResetAmongTies(t *testing.T) {
 		{"same exact model is comparable", []RequestWindow{window("weekly", req.Model, 48)},
 			[]RequestWindow{window("weekly", req.Model, 24)}, "b"},
 		{"equal earliest resets tie by ID", []RequestWindow{window("weekly", "", 48), window("5h", "", 2)},
-			[]RequestWindow{window("weekly", "", 24), window("5h", "", 2)}, "a"},
+			[]RequestWindow{window("weekly", "", 48), window("5h", "", 2)}, "a"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			accounts := []RequestAccount{codexRequestAccount("b", -1, tt.b...), codexRequestAccount("a", -1, tt.a...)}

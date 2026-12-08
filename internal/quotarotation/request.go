@@ -13,7 +13,6 @@ import (
 type Request struct {
 	Now                               time.Time
 	Provider, Model, CurrentAccountID string
-	PreferWeeklyReset                 bool // Break unbound preferred-tier ties on the shared weekly reset first.
 }
 
 // RequestAccount describes one host-supplied candidate. Provider and ID are
@@ -109,8 +108,8 @@ type requestCandidate struct {
 // priority. Otherwise preferred beats fallback, then higher priority wins. In
 // the resulting fallback tier it retains the current account if present; on an
 // unbound pick it prefers fresh-known fallback over unknown data. Remaining
-// ties use the earliest reset for any bucket comparable across the entire tied
-// group, then lexical ID. The policy never modifies inputs or host state.
+// preferred ties use the shared weekly reset first. Other ties use the earliest
+// comparable reset, then lexical ID. The policy never modifies inputs or host state.
 func DecideRequest(req Request, accounts []RequestAccount, cfg RequestConfig) RequestDecision {
 	soft := defaultReservePct
 	if cfg.SoftReservePct != nil {
@@ -180,7 +179,7 @@ func DecideRequest(req Request, accounts []RequestAccount, cfg RequestConfig) Re
 	}) {
 		tier = slices.DeleteFunc(tier, func(c requestCandidate) bool { return c.Reason == "unknown_quota" })
 	}
-	if req.PreferWeeklyReset && tier[0].Status == RequestPreferred {
+	if tier[0].Status == RequestPreferred {
 		tier = earliestWeeklyTier(tier)
 	}
 	decision.AccountID, decision.Reason = earliestRequestReset(tier), "selected"
