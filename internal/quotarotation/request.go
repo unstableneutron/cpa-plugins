@@ -13,6 +13,7 @@ import (
 type Request struct {
 	Now                               time.Time
 	Provider, Model, CurrentAccountID string
+	PreferWeeklyReset                 bool // Break unbound preferred-tier ties on the shared weekly reset first.
 }
 
 // RequestAccount describes one host-supplied candidate. Provider and ID are
@@ -179,6 +180,9 @@ func DecideRequest(req Request, accounts []RequestAccount, cfg RequestConfig) Re
 	}) {
 		tier = slices.DeleteFunc(tier, func(c requestCandidate) bool { return c.Reason == "unknown_quota" })
 	}
+	if req.PreferWeeklyReset && tier[0].Status == RequestPreferred {
+		tier = earliestWeeklyTier(tier)
+	}
 	decision.AccountID, decision.Reason = earliestRequestReset(tier), "selected"
 	return decision
 }
@@ -314,6 +318,22 @@ func releasedReserve(soft float64, name string, untilReset time.Duration) float6
 		return soft
 	}
 	return 1 + (soft-1)*float64(untilReset)/float64(release)
+}
+
+// Narrow only when every tied candidate has comparable fresh weekly data.
+func earliestWeeklyTier(tier []requestCandidate) []requestCandidate {
+	weekly := requestBucket{name: "weekly"}
+	var earliest time.Time
+	for _, candidate := range tier {
+		reset := candidate.resets[weekly]
+		if reset.IsZero() {
+			return tier
+		}
+		if earliest.IsZero() || reset.Before(earliest) {
+			earliest = reset
+		}
+	}
+	return slices.DeleteFunc(tier, func(c requestCandidate) bool { return !c.resets[weekly].Equal(earliest) })
 }
 
 func earliestRequestReset(tier []requestCandidate) string {

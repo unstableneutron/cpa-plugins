@@ -187,15 +187,48 @@ func TestRequestSchedulerLeavesPinnedMixedAndUnknownUnchanged(t *testing.T) {
 	}
 }
 
+func TestSolUltrafastWeeklyResetForNewSessions(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	s := newRequestScheduler(observerConfig{SolUltrafastIDs: map[string]bool{"a": true, "b": true}, Policy: quotarotation.Config{MaxAge: time.Hour}})
+	quota := func(weekly, short int) quotaEvidence {
+		var q quotaEvidence
+		for name, hours := range map[string]int{"weekly": weekly, "5h": short} {
+			q.Windows = append(q.Windows, quotarotation.RequestWindow{Window: quotarotation.Window{Name: name, ObservedAt: now, ResetAt: now.Add(time.Duration(hours) * time.Hour), RemainingPct: 50}})
+		}
+		return q
+	}
+	publish := func(a, b int) {
+		s.publish(&credentialSnapshot{Routing: map[credentialKey]quotaEvidence{{"codex", "a"}: quota(a, 1), {"codex", "b"}: quota(b, 3)}}, now)
+	}
+	pick := func(session, want string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"Model":"gpt-6.2-sol","Providers":["codex"],"Options":{"Metadata":{"service_tier":"ultrafast","caller_scope":"same","canonical_session_id":%q}},"Candidates":[{"Provider":"codex","ID":"a"},{"Provider":"codex","ID":"b"}]}`, session)
+		if got, err := s.pick(json.RawMessage(raw), now); err != nil || got.AuthID != want {
+			t.Fatalf("session %q: got %+v, %v; want %s", session, got, err, want)
+		}
+	}
+	publish(24, 96)
+	pick("old", "a")
+	pick("", "a")
+	publish(96, 24)
+	pick("old", "a")
+	pick("new", "b")
+	pick("", "b")
+}
+
 func TestStickyPreferenceEvictsLeastRecentlyUsed(t *testing.T) {
 	scheduler := newRequestScheduler(observerConfig{})
+	keyFor := func(provider, model string) [32]byte {
+		key, _ := affinityKey(provider, model, nil, false)
+		return key
+	}
 	for i := range stickyCapacity {
-		key := stickyKey("codex", fmt.Sprint(i), nil, false)
+		key := keyFor("codex", fmt.Sprint(i))
 		scheduler.remember(key, "fixture", nil)
 	}
-	first, second := stickyKey("codex", "0", nil, false), stickyKey("codex", "1", nil, false)
+	first, second := keyFor("codex", "0"), keyFor("codex", "1")
 	scheduler.remember(first, "fixture", scheduler.sticky[first])
-	scheduler.remember(stickyKey("claude", "0", nil, false), "fixture", nil)
+	scheduler.remember(keyFor("claude", "0"), "fixture", nil)
 	if len(scheduler.sticky) != stickyCapacity || scheduler.lru.Len() != stickyCapacity ||
 		scheduler.sticky[first] == nil || scheduler.sticky[second] != nil {
 		t.Fatal("sticky preference cache failed to evict the least recently used entry")

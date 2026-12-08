@@ -156,7 +156,11 @@ report-only, leave `observe: true`, set `active: false`, and remove the floor.
   not pin the selection or replace CPA retry/cooldown logic. A bounded in-memory
   LRU (2048 entries) separates provider, exact route model and host-supplied
   caller/session identity where available. Requests without session identity
-  share the caller/model scope. Eviction, reconfiguration and restart can lose
+  share the caller/model scope except for allowlisted Sol Ultrafast. As of
+  `0.1.0-quota.4`, a new Sol Ultrafast session prefers the earliest shared
+  weekly reset among equally ranked, above-reserve accounts with fresh weekly
+  data. Without a session ID, each request makes a new selection. Eviction,
+  reconfiguration and restart can lose
   stickiness. Built-in session affinity does not run on handled picks.
 - Evidence comes from the latest provider observations stored by CPA. Codex
   primary/secondary windows and Claude unified `5h`/`7d` are shared. The

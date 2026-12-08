@@ -127,15 +127,16 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 		candidates = append(candidates, account)
 	}
 
-	key := stickyKey(provider, model, req.Options.Metadata, restricted)
+	key, sessionBound := affinityKey(provider, model, req.Options.Metadata, restricted)
+	useSticky := !restricted || sessionBound
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, elem := "", s.sticky[key]
-	if elem != nil {
+	if useSticky && elem != nil {
 		current = elem.Value.(stickyEntry).id
 	}
 	decision := quotarotation.DecideRequest(quotarotation.Request{
-		Now: now, Provider: provider, Model: model, CurrentAccountID: current,
+		Now: now, Provider: provider, Model: model, CurrentAccountID: current, PreferWeeklyReset: restricted,
 	}, candidates, s.config)
 	// No actionable quota evidence: preserve the configured host selector. If
 	// some candidates are known quota-blocked, do not delegate to an unfiltered
@@ -161,7 +162,9 @@ func (s *requestScheduler) pick(raw json.RawMessage, now time.Time) (schedulerPi
 	if !seen[decision.AccountID] {
 		return pass, nil
 	}
-	s.remember(key, decision.AccountID, elem)
+	if useSticky {
+		s.remember(key, decision.AccountID, elem)
+	}
 	return schedulerPickResponse{Handled: true, AuthID: decision.AccountID}, nil
 }
 
@@ -179,7 +182,7 @@ func metadataString(metadata map[string]json.RawMessage, key string) string {
 	return signalValue(metadata[key])
 }
 
-func stickyKey(provider, model string, metadata map[string]json.RawMessage, solUltrafast bool) [32]byte {
+func affinityKey(provider, model string, metadata map[string]json.RawMessage, solUltrafast bool) ([32]byte, bool) {
 	identity := []string{provider, model, metadataString(metadata, "caller_scope"), "", ""}
 	for _, key := range []string{"canonical_session_id", "execution_session_id", "lcp_affinity_session_id", "derived_session_id"} {
 		if value := metadataString(metadata, key); value != "" {
@@ -193,7 +196,7 @@ func stickyKey(provider, model string, metadata map[string]json.RawMessage, solU
 	// Structured encoding keeps the tuple unambiguous even for arbitrary IDs;
 	// the bounded map does not store the raw request's identity strings.
 	encoded, _ := json.Marshal(identity)
-	return sha256.Sum256(encoded)
+	return sha256.Sum256(encoded), identity[4] != ""
 }
 
 func (s *requestScheduler) remember(key [32]byte, id string, elem *list.Element) {
