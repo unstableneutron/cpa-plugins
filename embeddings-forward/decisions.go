@@ -59,7 +59,7 @@ func (c call) decide(matches []match, top map[string]json.RawMessage, headers ma
 						results[i] = batchResult{result: upstreamResult{provider: m.provider.Name, status: refused.StatusCode, body: refused.Body}, outcome: outcomeNextProvider}
 						return
 					}
-					result, out := c.tryProvider(m, body, headers)
+					result, out := c.tryProvider(http.MethodPost, m, body, headers)
 					if out == outcomeSuccess && m.provider.API == apiOpenAI {
 						result.body = fromOpenAIDecision(result.body, batch)
 					}

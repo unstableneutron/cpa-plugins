@@ -23,6 +23,8 @@ const (
 	maxBodyBytes = 32 << 20
 )
 
+const routeSpotlight = "/v1/spotlight"
+
 type handler struct {
 	mu   sync.RWMutex
 	cfg  pluginConfig
@@ -85,6 +87,7 @@ type ingressResponse struct {
 var configFields = []configField{
 	{Name: "embeddings", Type: "object", Description: "OpenAI embeddings providers for POST /v1/embeddings: enabled, retries (extra rounds, default 0), providers[] with name, base_url, path, api_keys, models[{name, alias}], strategy, cooldown_seconds."},
 	{Name: "rerank", Type: "object", Description: "Cohere rerank providers for POST /v1/rerank, same shape as embeddings."},
+	{Name: "spotlight", Type: "object", Description: "Stencil Spotlight providers for POST /v1/spotlight and bodyless GET access checks. Same shape as rerank, with /v1/spotlight as the default path."},
 	{Name: "decisions", Type: "object", Description: "Decision-model providers shared by POST /v1/systemone and POST /api/alpha/decisions: enabled, retries (extra rounds, default 0), providers. Per provider also api (decisions|systemone|openai), max_questions and max_concurrency."},
 }
 
@@ -124,7 +127,7 @@ func (h *handler) Call(method string, request json.RawMessage) (any, *nativeabi.
 		h.mu.Unlock()
 		version := nativeabi.Version
 		if version == "dev" {
-			version = "0.2.1"
+			version = "0.2.3"
 		}
 		return registration{
 			SchemaVersion: nativeabi.SchemaVersionIngressHandler,
@@ -149,6 +152,9 @@ func (h *handler) Call(method string, request json.RawMessage) (any, *nativeabi.
 		}
 		add(cfg.Embeddings.Enabled, routeEmbeddings)
 		add(cfg.Rerank.Enabled, routeRerank)
+		if cfg.Spotlight.Enabled {
+			routes = append(routes, ingressRoute{Methods: []string{http.MethodGet, http.MethodPost}, Path: routeSpotlight, MaxBodyBytes: maxBodyBytes})
+		}
 		add(cfg.Decisions.Enabled, routeSystemOne, routeDecisions)
 		return ingressRegistrationResponse{Routes: routes}, nil
 	case methodIngressHandle:
@@ -179,6 +185,12 @@ func (h *handler) handle(req ingressRequest) (directResponse, bool) {
 	var mod *module
 	name := ""
 	switch req.Path {
+	case routeSpotlight:
+		mod, name = &cfg.Spotlight, "spotlight"
+		if mod.Enabled && req.Method == http.MethodGet {
+			c := call{h: h, callbackID: req.HostCallbackID, module: name, retries: mod.Retries}
+			return spotlightResponse(c.forward(http.MethodGet, mod.resolve(""), func(match) []byte { return nil })), true
+		}
 	case routeEmbeddings:
 		mod, name = &cfg.Embeddings, "embeddings"
 	case routeRerank:
@@ -208,7 +220,7 @@ func (h *handler) handle(req ingressRequest) (directResponse, bool) {
 	if name == "decisions" {
 		return c.decide(matches, top, dangerZoneHeaders(req.Headers)), true
 	}
-	result := c.forward(matches, func(m match) []byte {
+	result := c.forward(http.MethodPost, matches, func(m match) []byte {
 		if m.mapping.Name == model {
 			return req.Body
 		}
@@ -216,6 +228,9 @@ func (h *handler) handle(req ingressRequest) (directResponse, bool) {
 	})
 	if classify(result.status) != outcomeSuccess {
 		h.log(req.HostCallbackID, "warn", "embeddings-forward: request failed", map[string]any{"module": name, "provider": result.provider, "status": result.status})
+	}
+	if name == "spotlight" {
+		return spotlightResponse(result), true
 	}
 	return clientResponse(result), true
 }
