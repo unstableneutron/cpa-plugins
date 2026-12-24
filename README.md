@@ -121,6 +121,14 @@ claim idempotent resume. Stable promotion needs separate authorization and
 qualification. When host compatibility with v0.1.0 matters, verify downloaded
 release checksums and exercise those extracted libraries too; do not rebuild them.
 
+### Local Linux audio transcription package
+
+The [audio-transcriptions plugin](audio-transcriptions/README.md) exposes
+`POST /v1/audio/transcriptions` through CPA's own model router. On clean source,
+use `VERSION=0.1.0-audio.1 ARCH=amd64 mise run package:audio-transcriptions`.
+Like quota rotation, this is a separate local package, not part of the six-ZIP
+publication. See its README for the native host fixture and live checks.
+
 ### Local Linux quota rotation package
 
 The `codex-quota-rotation` plugin has a separate local archive.

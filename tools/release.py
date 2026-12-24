@@ -17,6 +17,7 @@ REPO = "unstableneutron/cpa-plugins"
 PLUGINS = ("commandcode", "chatgpt-backend", "embeddings-forward")
 SCHEMAS = {"commandcode": 7, "chatgpt-backend-minimum-host": 8, "embeddings-forward-minimum-host": 9}
 QUOTA_ROTATION = "codex-quota-rotation"
+AUDIO_TRANSCRIPTIONS = "audio-transcriptions"
 ARCHES = ("amd64", "arm64")
 
 
@@ -93,7 +94,11 @@ def package(version, arch, directory, commit, *, plugins=PLUGINS, schemas=SCHEMA
     compiler = shlex.split(os.environ.get("CC", "cc"))
     info = {"repository": REPO, "commit": commit, "version": version, "target": f"linux/{arch}",
             "abi": 1, "schemas": schemas,
-            "go": run("go", "env", "GOVERSION"), "gcc": run(*compiler, "-dumpfullversion")}
+            "go": run("go", "env", "GOVERSION")}
+    if len(compiler) > 1 and os.path.basename(compiler[0]) == "zig" and compiler[1] == "cc":
+        info["zig"] = run(compiler[0], "version")
+    else:
+        info["gcc"] = run(*compiler, "-dumpfullversion")
     write_info(directory, info, archives(version, arch, plugins))
 
 
@@ -219,10 +224,18 @@ def main():
     commit = source(os.environ.get("PLUGIN_COMMIT"))
     operation = sys.argv[1]
     quota_rotation = operation in ("package-quota-rotation", "smoke-quota-rotation")
-    root = (Path("dist/quota-rotation") if quota_rotation else Path("dist")) / version
+    root = Path("dist")
+    if quota_rotation:
+        root /= "quota-rotation"
+    elif operation == "package-audio-transcriptions":
+        root /= AUDIO_TRANSCRIPTIONS
+    root /= version
     directory = root / f"linux_{arch}"
     if operation == "package-quota-rotation":
         package(version, arch, directory, commit, plugins=(QUOTA_ROTATION,), schemas={QUOTA_ROTATION: 7})
+    elif operation == "package-audio-transcriptions":
+        package(version, arch, directory, commit, plugins=(AUDIO_TRANSCRIPTIONS,),
+                schemas={"audio-transcriptions-minimum-host": 9})
     elif operation == "package":
         package(version, arch, directory, commit)
     elif operation in ("smoke", "smoke-quota-rotation"):
