@@ -29,7 +29,7 @@ func knownQuotaModel(provider, model string) bool {
 	case "codex":
 		return model == codexSparkModel
 	case "claude":
-		return model == "claude-fable-5" || model == "claude-fable-5-1"
+		return model == "claude-fable-5" || model == "claude-fable-5-1" || model == "claude-fable-5-2"
 	}
 	return false
 }
