@@ -39,6 +39,10 @@ run = "python3 -B tools/release.py package-quota-rotation"
 description = "Qualify the local Codex quota observer ZIP with HOST_CGO/HOST_PUREGO"
 run = "python3 -B tools/release.py smoke-quota-rotation"
 
+[tasks."package:audio-transcriptions"]
+description = "Package only the local Linux audio transcription plugin; VERSION and ARCH as for package"
+run = "python3 -B tools/release.py package-audio-transcriptions"
+
 [tasks."smoke:live"]
 description = "Opt-in live Command Code qualification; explicit archive and checksum required"
 run = 'python3 tests/commandcode_live.py --phase "${LIVE_PHASE:-all}" --host "${HOST_CGO:?}" --archive "${COMMANDCODE_ARCHIVE:?}" --sha256 "${COMMANDCODE_SHA256:?}"'
