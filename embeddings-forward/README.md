@@ -13,6 +13,7 @@ never reach the plugin or the upstreams.
 | `GET /v1/spotlight` | Stencil Spotlight access check | `spotlight` |
 | `POST /v1/systemone` | TypeSafe System One | `decisions` |
 | `POST /api/alpha/decisions` | OpenRouter Decisions | `decisions` |
+| `POST /inference/extractions` | Landbase Landmark | `extractions` |
 
 None of these paths is a built-in CPA route, and built-in routes would take
 precedence anyway. Only enabled modules register routes, so a disabled module
@@ -151,6 +152,35 @@ upstream plugin's modular `systemone` module is still accepted: its providers
 join the decisions pool with `api: systemone`.
 If both `decisions` and `systemone` are enabled, their shared pool uses the
 larger `retries` value. Negative retry counts are rejected.
+
+### Landmark extraction
+
+Add this under `plugins.configs.embeddings-forward` to enable Landmark:
+
+```yaml
+extractions:
+  enabled: true
+  providers:
+    - name: landbase
+      base_url: https://api.landbase.com/inference
+      api_keys: [landbase-key]
+      models: [{name: landmark-1}]
+```
+
+Send a [Landbase extraction](https://landmark.landbase.com/docs/reference/api.md)
+to `POST /inference/extractions` with a CPA client key:
+
+```json
+{"model":"landmark-1","state":"City: Hanoi","fields":{"city":{"type":"text","instructions":"Extract the city name."}}}
+```
+
+On `/v1/systemone` or `/api/alpha/decisions`, use `questions` instead of
+`fields` with the same Landmark field definitions. The response retains
+Landmark's values, evidence and usage. This is text extraction, not a Jev
+classifier: `noul`, `choice`, `score` and images are unsupported. Existing
+decision mappings (including catch-alls) take precedence on decision routes.
+Extraction providers require explicit models and never receive failed
+decision calls. Leave retries off to avoid billing a timed-out request twice.
 
 ### vn3 rollout example
 

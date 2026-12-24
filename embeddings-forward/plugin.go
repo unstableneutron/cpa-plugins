@@ -15,10 +15,11 @@ const (
 	methodIngressHandle   = "ingress.handle"
 	methodHostLog         = "host.log"
 
-	routeEmbeddings = "/v1/embeddings"
-	routeRerank     = "/v1/rerank"
-	routeSystemOne  = "/v1/systemone"
-	routeDecisions  = "/api/alpha/decisions"
+	routeEmbeddings  = "/v1/embeddings"
+	routeRerank      = "/v1/rerank"
+	routeSystemOne   = "/v1/systemone"
+	routeDecisions   = "/api/alpha/decisions"
+	routeExtractions = "/inference/extractions"
 
 	maxBodyBytes = 32 << 20
 )
@@ -88,6 +89,7 @@ var configFields = []configField{
 	{Name: "embeddings", Type: "object", Description: "OpenAI embeddings providers for POST /v1/embeddings: enabled, retries (extra rounds, default 0), providers[] with name, base_url, path, api_keys, models[{name, alias}], strategy, cooldown_seconds."},
 	{Name: "rerank", Type: "object", Description: "Cohere rerank providers for POST /v1/rerank, same shape as embeddings."},
 	{Name: "spotlight", Type: "object", Description: "Stencil Spotlight providers for POST /v1/spotlight and bodyless GET access checks. Same shape as rerank, with /v1/spotlight as the default path."},
+	{Name: "extractions", Type: "object", Description: "Landbase-compatible POST /inference/extractions providers. Same shape as embeddings, with explicit models also available on decision routes."},
 	{Name: "decisions", Type: "object", Description: "Decision-model providers shared by POST /v1/systemone and POST /api/alpha/decisions: enabled, retries (extra rounds, default 0), providers. Per provider also api (decisions|systemone|openai), max_questions and max_concurrency."},
 }
 
@@ -155,7 +157,8 @@ func (h *handler) Call(method string, request json.RawMessage) (any, *nativeabi.
 		if cfg.Spotlight.Enabled {
 			routes = append(routes, ingressRoute{Methods: []string{http.MethodGet, http.MethodPost}, Path: routeSpotlight, MaxBodyBytes: maxBodyBytes})
 		}
-		add(cfg.Decisions.Enabled, routeSystemOne, routeDecisions)
+		add(cfg.Extractions.Enabled, routeExtractions)
+		add(cfg.Decisions.Enabled || cfg.Extractions.Enabled, routeSystemOne, routeDecisions)
 		return ingressRegistrationResponse{Routes: routes}, nil
 	case methodIngressHandle:
 		var req ingressRequest
@@ -195,8 +198,13 @@ func (h *handler) handle(req ingressRequest) (directResponse, bool) {
 		mod, name = &cfg.Embeddings, "embeddings"
 	case routeRerank:
 		mod, name = &cfg.Rerank, "rerank"
+	case routeExtractions:
+		mod, name = &cfg.Extractions, "extractions"
 	case routeSystemOne, routeDecisions:
 		mod, name = &cfg.Decisions, "decisions"
+		if !mod.Enabled {
+			mod, name = &cfg.Extractions, "extractions"
+		}
 	}
 	if mod == nil || !mod.Enabled || req.Method != http.MethodPost {
 		return directResponse{}, false
@@ -213,6 +221,12 @@ func (h *handler) handle(req ingressRequest) (directResponse, bool) {
 		return errorResponse(http.StatusBadRequest, "invalid_request_error", "missing_model", "model must be a non-empty string", ""), true
 	}
 	matches := mod.resolve(model)
+	// Never send an existing decision model's state to an extraction provider,
+	// even if every decision upstream fails.
+	if name == "decisions" && len(matches) == 0 && cfg.Extractions.Enabled {
+		mod, name = &cfg.Extractions, "extractions"
+		matches = mod.resolve(model)
+	}
 	if len(matches) == 0 {
 		return errorResponse(http.StatusNotFound, "invalid_request_error", "model_not_found", "model is not configured: "+model, ""), true
 	}
@@ -220,7 +234,22 @@ func (h *handler) handle(req ingressRequest) (directResponse, bool) {
 	if name == "decisions" {
 		return c.decide(matches, top, dangerZoneHeaders(req.Headers)), true
 	}
+	translate := name == "extractions" && req.Path != routeExtractions
+	if translate {
+		// Only the text and typed questions belong in a Landmark request.
+		// Keep state intact: evidence offsets refer to the original string.
+		state, questions := top["state"], top["questions"]
+		if len(state) == 0 || state[0] != '"' || top["assets"] != nil || top["fields"] != nil {
+			return errorResponse(http.StatusBadRequest, "invalid_request_error", "invalid_extraction", "use text state and questions, without assets or fields", ""), true
+		}
+		if len(questions) == 0 || questions[0] != '{' || len(bytes.TrimSpace(questions[1:len(questions)-1])) == 0 {
+			return errorResponse(http.StatusBadRequest, "invalid_request_error", "invalid_questions", "questions must be a non-empty JSON object", ""), true
+		}
+	}
 	result := c.forward(http.MethodPost, matches, func(m match) []byte {
+		if translate {
+			return mustJSON(map[string]any{"model": m.mapping.Name, "state": top["state"], "fields": top["questions"]})
+		}
 		if m.mapping.Name == model {
 			return req.Body
 		}
