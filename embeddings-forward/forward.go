@@ -91,7 +91,7 @@ type outcome int
 const (
 	outcomeSuccess      outcome = iota
 	outcomeFinal                // a non-retryable upstream answer, such as 400
-	outcomeNextKey              // 429 or 402: try the provider's next key
+	outcomeNextKey              // 401, 402, 403 or 429: try the provider's next key
 	outcomeNextProvider         // transport error or 5xx: try the next provider
 )
 
@@ -99,7 +99,10 @@ func classify(status int) outcome {
 	switch {
 	case status >= 200 && status < 300:
 		return outcomeSuccess
-	case status == http.StatusTooManyRequests || status == http.StatusPaymentRequired:
+	case status == http.StatusTooManyRequests || status == http.StatusPaymentRequired ||
+		status == http.StatusUnauthorized || status == http.StatusForbidden:
+		// Clients never see upstream keys, so a rejected key, account or region
+		// is this provider's problem, not the request's.
 		return outcomeNextKey
 	case status == 0 || status >= 500:
 		return outcomeNextProvider
@@ -140,7 +143,7 @@ type call struct {
 	retries    int
 }
 
-// tryProvider sends body to one provider, rotating keys on 429/402.
+// tryProvider sends body to one provider, rotating keys on 401/402/403/429.
 func (c call) tryProvider(m match, body []byte, extra map[string][]string) (upstreamResult, outcome) {
 	var last upstreamResult
 	for _, key := range c.h.keys.ordered(m.provider) {

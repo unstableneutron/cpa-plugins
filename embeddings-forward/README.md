@@ -43,16 +43,17 @@ and do not select the official store entry to update this fork.
   provider's `name`. One entry therefore accepts both name forms, and each
   provider gets its own spelling. A provider without `models` accepts any
   model unchanged.
-- **Failover.** 429 and 402 try the provider's next key. Transport errors and
-  5xx go to the next provider. Other statuses, such as 400, are returned
-  without failover. `cooldown_seconds` moves a key that returned 429 or 402 to
-  the end of the key order for that long, or for `Retry-After` when longer.
+- **Failover.** 401, 402, 403 and 429 try the provider's next key, then the
+  next provider. Transport errors and 5xx go to the next provider. Other
+  statuses, such as 400, are returned without failover. `cooldown_seconds`
+  moves a key that returned 401, 402, 403 or 429 to the end of the key order
+  for that long, or for `Retry-After` when longer.
   Providers whose keys are all cooling are tried last. Cooling keys are still
   tried, so cooldown alone never fails a request. `strategy: round_robin`
   rotates the first key per request. This state is in memory.
 - **Retries.** Module-level `retries` defaults to 0 (existing behavior). A
   positive value adds that many rounds through matching providers after
-  transport errors, 429, 402 or 5xx exhaust the pool. Non-retryable errors,
+  transport errors, 401, 402, 403, 429 or 5xx exhaust the pool. Non-retryable errors,
   including 400, still return immediately. Each round re-evaluates cooldown
   and key strategy; there is no sleep or backoff. Decision retries send only
   unanswered questions, retaining successful batches and their usage.
@@ -64,6 +65,12 @@ and do not select the official store entry to update this fork.
   numeric `usage` fields are summed, and other top-level fields come from the
   first successful batch. Each batch carries only the `assets` it references.
   A single-batch success is returned byte for byte.
+- **OpenAI Decisions.** `api: openai` translates `noul`, `choice` and `score`
+  questions, `state` and image `assets` to OpenAI's `/v1/decisions`, and its
+  answers back to the keyed shape. Other request fields are not sent. A
+  question type OpenAI lacks moves to the next provider, or returns 400
+  `unsupported_request` when none can answer. OpenAI accepts at most 400
+  questions, so set `max_questions: 400`.
 - **Shape translation.** Both decision routes share one provider pool. System
   One and Decisions bodies are the same apart from the Decisions-only
   `provider`, `session_id`, `trace` and `user` fields, which are dropped for
@@ -121,7 +128,8 @@ Install the library from the release ZIP as
 `<plugins.dir>/linux/<amd64|arm64>/embeddings-forward.so` and restart CPA.
 
 The default paths are `/embeddings`, `/rerank`, `/alpha/decisions` (`api:
-decisions`) and `/v1/systemone` (`api: systemone`), appended to `base_url`.
+decisions`), `/v1/systemone` (`api: systemone`) and `/decisions` (`api:
+openai`), appended to `base_url`.
 `string_instructions: true` JSON-encodes object or array question
 `instructions` for models that accept only strings. Invalid config is rejected
 at load or reconfigure; the error names the field but never a key. The

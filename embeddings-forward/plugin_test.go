@@ -711,8 +711,9 @@ func TestModuleRetryRounds(t *testing.T) {
 			{"recover credits", "retries: 1", []int{402, 200}, 2, 200},
 			{"bounded", "retries: 2", []int{503}, 3, 503},
 			{"400 final", "retries: 2", []int{400, 200}, 1, 400},
-			{"401 final", "retries: 2", []int{401, 200}, 1, 401},
-			{"403 final", "retries: 2", []int{403, 200}, 1, 403},
+			{"recover rejected key", "retries: 1", []int{401, 200}, 2, 200},
+			{"recover forbidden", "retries: 1", []int{403, 200}, 2, 200},
+			{"403 passes through", "", []int{403}, 1, 403},
 		} {
 			t.Run(mod.name+"/"+tc.name, func(t *testing.T) {
 				h := newTestHandler(t, fmt.Sprintf("%s:\n  enabled: true\n  %s\n  providers: [{name: p, base_url: 'https://unused.invalid', api_keys: [k]}]\n", mod.name, tc.setting))
