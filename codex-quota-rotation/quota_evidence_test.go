@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,14 +18,18 @@ func TestDecodeCredentialsKeepsClaudeAdditionalQuotaModelScoped(t *testing.T) {
 	  "Anthropic-Ratelimit-Unified-7d_oi-Status":"rejected","Anthropic-Ratelimit-Unified-7d_oi-Reset":"2026-08-17T12:00:00Z"}},
 	  "unrelated-alias":{"observed_at":"2026-08-14T12:00:00Z","signals":{
 	  "Anthropic-Ratelimit-Unified-7d_oi-Status":"rejected","Anthropic-Ratelimit-Unified-7d_oi-Reset":"2026-08-17T12:00:00Z"}}}}]}`
-	decoded, err := decodeCredentials([]byte(snapshot))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := decoded.Routing[credentialKey{"claude", "claude-a"}]
-	if len(e.Windows) != 2 || e.Windows[0].Model != "" || e.Windows[0].Name != "5h" || e.Windows[0].RemainingPct < 19.99 ||
-		len(e.Denials) != 1 || e.Denials[0].Model != "claude-fable-5" || e.Denials[0].Window != "weekly" {
-		t.Fatalf("unexpected scopes or quota: %+v", e)
+	for _, model := range []string{"claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"} {
+		t.Run(model, func(t *testing.T) {
+			decoded, err := decodeCredentials([]byte(strings.ReplaceAll(snapshot, `"claude-fable-5"`, `"`+model+`"`)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := decoded.Routing[credentialKey{"claude", "claude-a"}]
+			if len(e.Windows) != 2 || e.Windows[0].Model != "" || e.Windows[0].Name != "5h" || e.Windows[0].RemainingPct < 19.99 ||
+				len(e.Denials) != 1 || e.Denials[0].Model != model || e.Denials[0].Window != "weekly" {
+				t.Fatalf("unexpected scopes or quota: %+v", e)
+			}
+		})
 	}
 }
 
