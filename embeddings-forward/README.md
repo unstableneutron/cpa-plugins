@@ -1,15 +1,16 @@
 # Embeddings, rerank and decisions forward
 
-Native CPA plugin serving embeddings, rerank and decision-model APIs on their
-standard paths. Clients authenticate with ordinary CPA client keys
-(`api-keys`), so OpenAI, Cohere, TypeSafe and OpenRouter clients work by
-changing only their base URL. Upstream keys live in this plugin's config;
-client keys never reach the plugin or the upstreams.
+Native CPA plugin serving embeddings, rerank, Spotlight and decision-model
+APIs on their standard paths. Clients authenticate with ordinary CPA client
+keys (`api-keys`). Upstream keys live in this plugin's config; client keys
+never reach the plugin or the upstreams.
 
 | Route | Shape | Module |
 | --- | --- | --- |
 | `POST /v1/embeddings` | OpenAI embeddings | `embeddings` |
 | `POST /v1/rerank` | Cohere rerank | `rerank` |
+| `POST /v1/spotlight` | Stencil Spotlight ranking | `spotlight` |
+| `GET /v1/spotlight` | Stencil Spotlight access check | `spotlight` |
 | `POST /v1/systemone` | TypeSafe System One | `decisions` |
 | `POST /api/alpha/decisions` | OpenRouter Decisions | `decisions` |
 
@@ -28,7 +29,7 @@ dependency on CPA, so host upgrades do not require linking CPA's Go packages.
 
 ## Fork identity and plugin-store warning
 
-This fork's version is **0.2.1**, distinct from the official plugin's 0.5.0.
+This fork's version is **0.2.3**, distinct from the official plugin's 0.5.0.
 The plugin ID/library name stays `embeddings-forward` and existing
 `plugins.configs.embeddings-forward` configuration remains compatible.
 Installing or updating the official store plugin with that same ID **replaces
@@ -43,6 +44,10 @@ and do not select the official store entry to update this fork.
   provider's `name`. One entry therefore accepts both name forms, and each
   provider gets its own spelling. A provider without `models` accepts any
   model unchanged.
+- **Spotlight.** POST forwards the ranking body, changing only an aliased
+  model name. A bodyless GET checks access without choosing a model, using the
+  same provider/key order and failover. Both methods pass through the upstream
+  HTTP status, body, `Retry-After` and `Stencil-*` headers.
 - **Failover.** 401, 402, 403 and 429 try the provider's next key, then the
   next provider. Transport errors and 5xx go to the next provider. Other
   statuses, such as 400, are returned without failover. `cooldown_seconds`
@@ -83,7 +88,7 @@ and do not select the official store entry to update this fork.
   compressed body and 502 for upstream failure. Upstream JSON errors pass
   through with their status and `Retry-After`. Non-JSON upstream errors, such
   as OpenRouter's plain-text `error code: 502`, are wrapped with the status,
-  provider name and a snippet.
+  provider name and a snippet. Spotlight leaves upstream error bodies intact.
 - **Limits.** The host caps request bodies at 32 MiB (413). Bodies must be
   uncompressed JSON, so disable TypeSafe SDK compression.
 - **Secrets.** Keys are never logged or returned. Failed attempts are logged at
@@ -98,7 +103,7 @@ plugins:
   configs:
     embeddings-forward:
       enabled: true          # the host loads only enabled plugin IDs
-      embeddings:            # rerank has the same shape
+      embeddings:            # rerank and spotlight have the same shape
         enabled: true
         retries: 0           # optional extra provider-pool rounds
         providers:
@@ -110,6 +115,13 @@ plugins:
             cooldown_seconds: 60
             models:
               - {name: openai/text-embedding-3-small}
+      spotlight:
+        enabled: true
+        providers:
+          - name: stencil
+            base_url: https://cloud.stencil.so
+            api_keys: [stencil-key]
+            models: [{name: whiskers-latest}]
       decisions:
         enabled: true
         providers:
@@ -127,9 +139,11 @@ plugins:
 Install the library from the release ZIP as
 `<plugins.dir>/linux/<amd64|arm64>/embeddings-forward.so` and restart CPA.
 
-The default paths are `/embeddings`, `/rerank`, `/alpha/decisions` (`api:
-decisions`), `/v1/systemone` (`api: systemone`) and `/decisions` (`api:
-openai`), appended to `base_url`.
+The default paths are `/embeddings`, `/rerank`, `/v1/spotlight`,
+`/alpha/decisions` (`api: decisions`), `/v1/systemone` (`api: systemone`) and
+`/decisions` (`api: openai`),
+appended to `base_url`. To point omp at this route, use the full CPA Spotlight
+URL and a CPA client key instead of the upstream credential.
 `string_instructions: true` JSON-encodes object or array question
 `instructions` for models that accept only strings. Invalid config is rejected
 at load or reconfigure; the error names the field but never a key. The

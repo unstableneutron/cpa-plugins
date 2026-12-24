@@ -60,6 +60,7 @@ type pluginConfig struct {
 	// SystemOne is the upstream plugin's separate System One module. Its
 	// providers join the decisions pool and default to the System One API.
 	SystemOne module `yaml:"systemone"`
+	Spotlight module `yaml:"spotlight"`
 }
 
 func parseConfig(raw []byte) (pluginConfig, error) {
@@ -72,6 +73,7 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 		retries int
 	}{
 		{"embeddings", cfg.Embeddings.Retries}, {"rerank", cfg.Rerank.Retries},
+		{"spotlight", cfg.Spotlight.Retries},
 		{"decisions", cfg.Decisions.Retries}, {"systemone", cfg.SystemOne.Retries},
 	} {
 		if m.retries < 0 {
@@ -96,6 +98,7 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 	}{
 		{"embeddings", &cfg.Embeddings, func(*provider) string { return "/embeddings" }},
 		{"rerank", &cfg.Rerank, func(*provider) string { return "/rerank" }},
+		{"spotlight", &cfg.Spotlight, func(*provider) string { return routeSpotlight }},
 		{"decisions", &cfg.Decisions, func(p *provider) string {
 			if p.API == apiSystemOne {
 				return "/v1/systemone"
@@ -194,11 +197,12 @@ type match struct {
 
 // resolve returns providers serving the client model in config order. A
 // provider without models is a catch-all and forwards the model unchanged.
+// An empty model selects every provider for a model-independent access check.
 func (m *module) resolve(clientModel string) []match {
 	var out []match
 	for i := range m.Providers {
 		p := &m.Providers[i]
-		if len(p.Models) == 0 {
+		if clientModel == "" || len(p.Models) == 0 {
 			out = append(out, match{provider: p, mapping: modelMapping{Name: clientModel}})
 			continue
 		}

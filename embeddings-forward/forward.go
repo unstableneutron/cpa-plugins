@@ -143,15 +143,18 @@ type call struct {
 	retries    int
 }
 
-// tryProvider sends body to one provider, rotating keys on 401/402/403/429.
-func (c call) tryProvider(m match, body []byte, extra map[string][]string) (upstreamResult, outcome) {
+// tryProvider sends a request to one provider, rotating keys on 401/402/403/429.
+func (c call) tryProvider(method string, m match, body []byte, extra map[string][]string) (upstreamResult, outcome) {
 	var last upstreamResult
 	for _, key := range c.h.keys.ordered(m.provider) {
-		headers := map[string][]string{"Content-Type": {"application/json"}, "Authorization": {"Bearer " + key}}
+		headers := map[string][]string{"Authorization": {"Bearer " + key}}
+		if method == http.MethodPost {
+			headers["Content-Type"] = []string{"application/json"}
+		}
 		for name, values := range extra {
 			headers[name] = values
 		}
-		resp, err := c.h.do(hostHTTPRequest{HostCallbackID: c.callbackID, Method: http.MethodPost, URL: m.provider.url, Headers: headers, Body: body})
+		resp, err := c.h.do(hostHTTPRequest{HostCallbackID: c.callbackID, Method: method, URL: m.provider.url, Headers: headers, Body: body})
 		last = upstreamResult{provider: m.provider.Name}
 		if err == nil {
 			last.status, last.headers, last.body = resp.StatusCode, resp.Headers, resp.Body
@@ -172,11 +175,11 @@ func (c call) tryProvider(m match, body []byte, extra map[string][]string) (upst
 }
 
 // forward tries matching providers in order until one gives a non-retryable answer.
-func (c call) forward(matches []match, body func(match) []byte) upstreamResult {
+func (c call) forward(method string, matches []match, body func(match) []byte) upstreamResult {
 	var last upstreamResult
 	for round := 0; ; round++ {
 		for _, m := range c.h.keys.order(matches) {
-			result, out := c.tryProvider(m, body(m), nil)
+			result, out := c.tryProvider(method, m, body(m), nil)
 			last = result
 			if out == outcomeSuccess || out == outcomeFinal {
 				return result
@@ -210,6 +213,22 @@ type directResponse struct {
 	StatusCode int                 `json:"status_code,omitempty"`
 	Headers    map[string][]string `json:"headers,omitempty"`
 	Body       []byte              `json:"body,omitempty"`
+}
+
+// spotlightResponse preserves the wire reply, including access denials and
+// metering headers used by omp.
+func spotlightResponse(result upstreamResult) directResponse {
+	if result.status == 0 {
+		return clientResponse(result)
+	}
+	headers := make(map[string][]string)
+	for name, values := range result.headers {
+		canonical := http.CanonicalHeaderKey(name)
+		if canonical == "Content-Type" || canonical == "Retry-After" || strings.HasPrefix(canonical, "Stencil-") {
+			headers[canonical] = values
+		}
+	}
+	return directResponse{StatusCode: result.status, Headers: headers, Body: result.body}
 }
 
 // clientResponse returns successes and structured upstream errors unchanged,

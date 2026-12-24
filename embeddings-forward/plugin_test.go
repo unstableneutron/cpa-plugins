@@ -105,7 +105,12 @@ func newTestHandler(t *testing.T, config string) *testHandler {
 
 func (h *testHandler) post(path, body string, headers map[string][]string) directResponse {
 	h.t.Helper()
-	result, callErr := h.Call(methodIngressHandle, mustJSON(ingressRequest{Method: http.MethodPost, Path: path, Headers: headers, Body: []byte(body), HostCallbackID: "cb-1"}))
+	return h.request(http.MethodPost, path, body, headers)
+}
+
+func (h *testHandler) request(method, path, body string, headers map[string][]string) directResponse {
+	h.t.Helper()
+	result, callErr := h.Call(methodIngressHandle, mustJSON(ingressRequest{Method: method, Path: path, Headers: headers, Body: []byte(body), HostCallbackID: "cb-1"}))
 	if callErr != nil {
 		h.t.Fatalf("ingress.handle: %v", callErr)
 	}
@@ -842,7 +847,7 @@ systemone:
 	}
 	original := nativeabi.Version
 	defer func() { nativeabi.Version = original }()
-	for _, version := range []string{"dev", "0.2.1-test"} {
+	for _, version := range []string{"dev", "0.2.3-test"} {
 		nativeabi.Version = version
 		h := newHandler()
 		result, callErr := h.Call(nativeabi.MethodPluginRegister, mustJSON(lifecycleRequest{}))
@@ -852,7 +857,7 @@ systemone:
 		reg := result.(registration)
 		want := version
 		if version == "dev" {
-			want = "0.2.1"
+			want = "0.2.3"
 		}
 		if reg.Metadata.Version != want || reg.Metadata.Name != "Embeddings, rerank and decisions forward" ||
 			reg.Metadata.GitHubRepository != "https://github.com/unstableneutron/cpa-plugins" || reg.SchemaVersion != 9 {
