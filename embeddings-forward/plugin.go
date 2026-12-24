@@ -85,7 +85,7 @@ type ingressResponse struct {
 var configFields = []configField{
 	{Name: "embeddings", Type: "object", Description: "OpenAI embeddings providers for POST /v1/embeddings: enabled, retries (extra rounds, default 0), providers[] with name, base_url, path, api_keys, models[{name, alias}], strategy, cooldown_seconds."},
 	{Name: "rerank", Type: "object", Description: "Cohere rerank providers for POST /v1/rerank, same shape as embeddings."},
-	{Name: "decisions", Type: "object", Description: "Decision-model providers shared by POST /v1/systemone and POST /api/alpha/decisions: enabled, retries (extra rounds, default 0), providers. Per provider also api (decisions|systemone), max_questions and max_concurrency."},
+	{Name: "decisions", Type: "object", Description: "Decision-model providers shared by POST /v1/systemone and POST /api/alpha/decisions: enabled, retries (extra rounds, default 0), providers. Per provider also api (decisions|systemone|openai), max_questions and max_concurrency."},
 }
 
 func newHandler() *handler {

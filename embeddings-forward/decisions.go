@@ -53,8 +53,16 @@ func (c call) decide(matches []match, top map[string]json.RawMessage, headers ma
 				go func() {
 					defer wg.Done()
 					defer func() { <-limit }()
-					body := decisionBody(top, m, batch, len(batch) != len(questions))
+					body, err := decisionBody(top, m, batch, len(batch) != len(questions))
+					if err != nil {
+						refused := errorResponse(http.StatusBadRequest, "invalid_request_error", "unsupported_request", err.Error(), m.provider.Name)
+						results[i] = batchResult{result: upstreamResult{provider: m.provider.Name, status: refused.StatusCode, body: refused.Body}, outcome: outcomeNextProvider}
+						return
+					}
 					result, out := c.tryProvider(m, body, headers)
+					if out == outcomeSuccess && m.provider.API == apiOpenAI {
+						result.body = fromOpenAIDecision(result.body, batch)
+					}
 					results[i] = batchResult{result: result, outcome: out}
 				}()
 			}
@@ -113,8 +121,12 @@ func split(questions []field, size int) [][]field {
 	return out
 }
 
-// decisionBody builds one provider request for a batch of questions.
-func decisionBody(top map[string]json.RawMessage, m match, batch []field, batched bool) []byte {
+// decisionBody builds one provider request for a batch of questions. An error
+// means this provider's wire format cannot express the request.
+func decisionBody(top map[string]json.RawMessage, m match, batch []field, batched bool) ([]byte, error) {
+	if m.provider.API == apiOpenAI {
+		return openAIDecisionBody(top, m, batch)
+	}
 	out := make(map[string]json.RawMessage, len(top))
 	for key, value := range top {
 		if m.provider.API == apiSystemOne && decisionsOnlyFields[key] {
@@ -135,7 +147,7 @@ func decisionBody(top map[string]json.RawMessage, m match, batch []field, batche
 		// Upstreams reject assets that a request never references.
 		out["assets"] = referencedAssets(assets, top["state"], out["questions"])
 	}
-	return mustJSON(out)
+	return mustJSON(out), nil
 }
 
 // stringInstructions JSON-encodes structured instructions for models that

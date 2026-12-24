@@ -11,6 +11,7 @@ import (
 const (
 	apiDecisions = "decisions"
 	apiSystemOne = "systemone"
+	apiOpenAI    = "openai"
 
 	defaultMaxConcurrency = 4
 )
@@ -33,10 +34,10 @@ type provider struct {
 	Models  []modelMapping `yaml:"models"`
 	// Strategy is "failover" (default: start at the first key) or "round_robin".
 	Strategy string `yaml:"strategy"`
-	// CooldownSeconds moves a key that returned 429 or 402 to the end of the
-	// key order for this long. Retry-After extends it. 0 disables.
+	// CooldownSeconds moves a key that returned 401, 402, 403 or 429 to the end
+	// of the key order for this long. Retry-After extends it. 0 disables.
 	CooldownSeconds int `yaml:"cooldown_seconds"`
-	// API selects the decisions wire format: "decisions" (default) or "systemone".
+	// API selects the decisions wire format: "decisions" (default), "systemone" or "openai".
 	API string `yaml:"api"`
 	// MaxQuestions splits decision requests into batches of at most this many questions. 0 is unlimited.
 	MaxQuestions int `yaml:"max_questions"`
@@ -99,6 +100,9 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 			if p.API == apiSystemOne {
 				return "/v1/systemone"
 			}
+			if p.API == apiOpenAI {
+				return "/decisions"
+			}
 			return "/alpha/decisions"
 		}},
 	} {
@@ -148,9 +152,9 @@ func (p *provider) normalize(decisions bool, defaultPath string) error {
 		switch p.API {
 		case "":
 			p.API = apiDecisions
-		case apiDecisions, apiSystemOne:
+		case apiDecisions, apiSystemOne, apiOpenAI:
 		default:
-			return fmt.Errorf("provider %q: api must be decisions or systemone", p.Name)
+			return fmt.Errorf("provider %q: api must be decisions, systemone or openai", p.Name)
 		}
 	} else if p.API != "" || p.MaxQuestions != 0 || p.MaxConcurrency != 0 {
 		return fmt.Errorf("provider %q: api, max_questions and max_concurrency apply only to decisions", p.Name)
