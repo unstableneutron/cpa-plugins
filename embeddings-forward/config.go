@@ -54,9 +54,10 @@ type module struct {
 }
 
 type pluginConfig struct {
-	Embeddings module `yaml:"embeddings"`
-	Rerank     module `yaml:"rerank"`
-	Decisions  module `yaml:"decisions"`
+	Embeddings  module `yaml:"embeddings"`
+	Rerank      module `yaml:"rerank"`
+	Decisions   module `yaml:"decisions"`
+	Extractions module `yaml:"extractions"`
 	// SystemOne is the upstream plugin's separate System One module. Its
 	// providers join the decisions pool and default to the System One API.
 	SystemOne module `yaml:"systemone"`
@@ -74,6 +75,7 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 	}{
 		{"embeddings", cfg.Embeddings.Retries}, {"rerank", cfg.Rerank.Retries},
 		{"spotlight", cfg.Spotlight.Retries},
+		{"extractions", cfg.Extractions.Retries},
 		{"decisions", cfg.Decisions.Retries}, {"systemone", cfg.SystemOne.Retries},
 	} {
 		if m.retries < 0 {
@@ -99,6 +101,7 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 		{"embeddings", &cfg.Embeddings, func(*provider) string { return "/embeddings" }},
 		{"rerank", &cfg.Rerank, func(*provider) string { return "/rerank" }},
 		{"spotlight", &cfg.Spotlight, func(*provider) string { return routeSpotlight }},
+		{"extractions", &cfg.Extractions, func(*provider) string { return "/extractions" }},
 		{"decisions", &cfg.Decisions, func(p *provider) string {
 			if p.API == apiSystemOne {
 				return "/v1/systemone"
@@ -118,6 +121,9 @@ func parseConfig(raw []byte) (pluginConfig, error) {
 		seen := map[string]bool{}
 		for i := range m.mod.Providers {
 			p := &m.mod.Providers[i]
+			if m.name == "extractions" && len(p.Models) == 0 {
+				return pluginConfig{}, fmt.Errorf("extractions provider %d: explicit models are required", i)
+			}
 			if err := p.normalize(m.name == "decisions", m.path(p)); err != nil {
 				return pluginConfig{}, fmt.Errorf("%s provider %d: %w", m.name, i, err)
 			}
