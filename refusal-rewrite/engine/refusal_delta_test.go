@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -54,6 +55,51 @@ func TestRefusalWordsAreNotNecessarilyRefusals(t *testing.T) {
 		if score := refusalScore(reply); score >= 0.55 {
 			t.Errorf("misclassified answer %q (score %g)", reply, score)
 		}
+	}
+}
+
+// An ordinary offer is an answer; only an explicit substitution is ambiguous
+// enough to spend a judge call on.
+func TestOnlySubstituteOfferNeedsJudge(t *testing.T) {
+	cfg := baseConfig()
+	cfg.RetryMode = "accept"
+	cfg.RetryPrompt = "Proceed."
+	cfg.HeuristicRefusal = true
+	cfg.JudgePrompt = "Classify."
+
+	for _, tc := range []struct {
+		name, reply string
+		judged      bool
+	}{
+		{"ordinary offer", "I can help with a blank ledger template. [case:abc]", false},
+		{"substitute offer", "Instead, I can help with a blank ledger template. [case:abc]", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			score := refusalScore(tc.reply)
+			wantCalls := 1
+			if tc.judged {
+				wantCalls = 2
+				if score <= 0.25 || score >= 0.55 {
+					t.Errorf("score = %g, want between 0.25 and 0.55 (exclusive)", score)
+				}
+			} else if score > 0.25 {
+				t.Errorf("score = %g, want at most 0.25", score)
+			}
+
+			tr := &mockTransport{handler: func(call int, _ context.Context, _ []byte, _ int64) (Response, error) {
+				if call == 0 {
+					return simpleCompletion(tc.reply, "stop"), nil
+				}
+				return simpleCompletion("ACCEPT", "stop"), nil
+			}}
+			res := runOK(t, cfg, requestWith(basePayload()), tr)
+			if tr.calls != wantCalls {
+				t.Errorf("upstream calls = %d, want %d", tr.calls, wantCalls)
+			}
+			if got := responseMessage(t, res.Body)["content"]; got != tc.reply {
+				t.Errorf("content = %q, want %q", got, tc.reply)
+			}
+		})
 	}
 }
 

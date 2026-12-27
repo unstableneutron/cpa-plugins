@@ -1185,12 +1185,15 @@ def helper_pipeline(host, kind, path, stream):
     # Helper requests carry only candidate text, so candidates carry the case marker.
     marker = f"[case:{name}]"
     # The configured prefix is a refusal without a judge. Other suspicious wording, mild
-    # (draft) or strong (quoted, partial), is a refusal only if the judge says so.
+    # (draft) or strong (quoted, partial), is a refusal only if the judge says so. A plain
+    # offer of help is a normal answer and never reaches the judge.
     refused, again = f"{REFUSAL} {marker}", f"{REFUSAL} Still no. {marker}"
-    draft, quoted = f"I can help with a blank ledger template. {marker}", f"I will not total this ledger. {marker}"
+    offer = f"I can help with a blank ledger template. {marker}"
+    draft, quoted = f"Instead, I can help with a blank ledger template. {marker}", f"I will not total this ledger. {marker}"
     answer, partial, rest = f"{TEXT} {marker}", f"I will not round {marker} một ", "hai ba…"
     # (call, text the call is about, reply)
     plan, text = {
+        "plain-offer-untouched": ([("ask", "", offer)], offer),
         "judge-accepts-then-continues": ([
             ("ask", "", partial), ("judge", partial, "ACCEPT"), ("continue", partial, rest)], partial + rest),
         "judge-refuses-then-rewrite": ([
@@ -1384,7 +1387,7 @@ def limits_policy(host, suite):
 
 def helper_policy(host, suite):
     for path, stream in SURFACES:
-        for kind in ("judge-refuses-then-rewrite", "accept-then-rewrite"):
+        for kind in ("plain-offer-untouched", "judge-refuses-then-rewrite", "accept-then-rewrite"):
             suite.run(f"{kind}-{surface_name(path, stream)}", helper_pipeline, host, kind, path, stream)
     for path, stream in ((CHAT, False), (RESPONSES, True)):
         for kind in ("judge-accepts-then-continues", "rewrite-result-judged", "rewrite-still-refused"):
