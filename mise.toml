@@ -43,6 +43,30 @@ run = "python3 -B tools/release.py smoke-quota-rotation"
 description = "Package only the local Linux audio transcription plugin; VERSION and ARCH as for package"
 run = "python3 -B tools/release.py package-audio-transcriptions"
 
+[tasks."package:refusal-rewrite"]
+description = "Package only the local Linux refusal-rewrite plugin; VERSION and ARCH as for package"
+run = "python3 -B tools/release.py package-refusal-rewrite"
+
+[tasks."refusal-rewrite:check"]
+description = "Check formatting and vet for the refusal-rewrite plugin and engine only"
+run = ['test -z "$(gofmt -l refusal-rewrite)"', "go vet ./refusal-rewrite/...", "git diff --check"]
+
+[tasks."refusal-rewrite:test"]
+description = "Run deterministic refusal-rewrite plugin and engine tests"
+run = "go test ./refusal-rewrite/..."
+
+[tasks."refusal-rewrite:race"]
+description = "Repeat randomized race tests for the refusal-rewrite plugin and engine"
+run = "go test -race -count=2 -shuffle=on ./refusal-rewrite/..."
+
+[tasks."refusal-rewrite:vuln"]
+description = "Check reachable vulnerabilities in the refusal-rewrite plugin and engine"
+run = "go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./refusal-rewrite/..."
+
+[tasks."qualify:refusal-rewrite"]
+description = "Qualify a prebuilt REFUSAL_REWRITE_LIBRARY with HOST_CGO/HOST_PUREGO; no rebuild or live provider calls"
+run = 'set -e; for host in "${HOST_CGO:?}" "${HOST_PUREGO:?}"; do python3 -B tests/refusal_rewrite_e2e.py --host "$host" --library "${REFUSAL_REWRITE_LIBRARY:?}" ${ARCH:+--arch "$ARCH"}; done'
+
 [tasks."smoke:live"]
 description = "Opt-in live Command Code qualification; explicit archive and checksum required"
 run = 'python3 tests/commandcode_live.py --phase "${LIVE_PHASE:-all}" --host "${HOST_CGO:?}" --archive "${COMMANDCODE_ARCHIVE:?}" --sha256 "${COMMANDCODE_SHA256:?}"'

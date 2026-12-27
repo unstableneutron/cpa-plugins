@@ -18,6 +18,7 @@ PLUGINS = ("commandcode", "chatgpt-backend", "embeddings-forward")
 SCHEMAS = {"commandcode": 7, "chatgpt-backend-minimum-host": 8, "embeddings-forward-minimum-host": 9}
 QUOTA_ROTATION = "codex-quota-rotation"
 AUDIO_TRANSCRIPTIONS = "audio-transcriptions"
+REFUSAL_REWRITE = "refusal-rewrite"
 ARCHES = ("amd64", "arm64")
 
 
@@ -229,6 +230,8 @@ def main():
         root /= "quota-rotation"
     elif operation == "package-audio-transcriptions":
         root /= AUDIO_TRANSCRIPTIONS
+    elif operation == "package-refusal-rewrite":
+        root /= REFUSAL_REWRITE
     root /= version
     directory = root / f"linux_{arch}"
     if operation == "package-quota-rotation":
@@ -236,6 +239,9 @@ def main():
     elif operation == "package-audio-transcriptions":
         package(version, arch, directory, commit, plugins=(AUDIO_TRANSCRIPTIONS,),
                 schemas={"audio-transcriptions-minimum-host": 9})
+    elif operation == "package-refusal-rewrite":
+        package(version, arch, directory, commit, plugins=(REFUSAL_REWRITE,),
+                schemas={"refusal-rewrite-minimum-host": 11})
     elif operation == "package":
         package(version, arch, directory, commit)
     elif operation in ("smoke", "smoke-quota-rotation"):

@@ -129,6 +129,15 @@ use `VERSION=0.1.0-audio.1 ARCH=amd64 mise run package:audio-transcriptions`.
 Like quota rotation, this is a separate local package, not part of the six-ZIP
 publication. See its README for the native host fixture and live checks.
 
+### Local refusal-rewrite package
+
+The [refusal-rewrite plugin](refusal-rewrite/README.md) provides an explicitly
+configured, bounded OpenAI-compatible orchestration pipeline. Its built-in
+prompts are original to this repository and configurable; no upstream prompt is
+bundled. Gateway routes can set reasoning defaults per client-visible model.
+It has a separate `package:refusal-rewrite` task and is not part of the six-ZIP publication.
+See its README for configuration, scoped checks and both-loader native fixtures.
+
 ### Local Linux quota rotation package
 
 The `codex-quota-rotation` plugin has a separate local archive.

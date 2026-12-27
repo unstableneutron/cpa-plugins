@@ -166,6 +166,59 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual({path.name for path in other.iterdir()}, {"checksums.txt"})
             self.assertEqual((other / "checksums.txt").read_text(), "existing manifest\n")
 
+    def test_refusal_rewrite_package_is_local_with_compiler_provenance(self):
+        target = "linux_amd64"
+        directory = self.root / "refusal-rewrite" / VERSION / target
+        name = f"refusal-rewrite_{VERSION}_{target}.zip"
+        protected = [self.root / VERSION / target, self.root / "quota-rotation" / VERSION / target,
+                     self.root / "audio-transcriptions" / VERSION / target]
+        for other in protected:
+            other.mkdir(parents=True)
+            (other / "checksums.txt").write_text("existing manifest\n")
+        build = ("go", "run", "./cmd/package", "-version", VERSION, "-goos", "linux", "-goarch",
+                 "amd64", "-out", str(directory), "refusal-rewrite")
+        go_version = ("go", "env", "GOVERSION")
+
+        def command(*args):
+            if args == build:
+                (directory / name).write_bytes(b"fixture archive")
+                return "packaged"
+            if args == go_version:
+                return "go1.27.5"
+            if args == probe:
+                return compiler_version
+            self.fail(f"unexpected command: {args}")
+
+        for cc, probe, compiler, compiler_version in (
+            ("zig cc -target x86_64-linux-gnu.2.36", ("zig", "version"), "zig", "0.15.2"),
+            ("gcc", ("gcc", "-dumpfullversion"), "gcc", "12.2.0"),
+        ):
+            with self.subTest(compiler=compiler):
+                with patch.dict(os.environ, {"VERSION": VERSION, "ARCH": "amd64", "CC": cc, "PLUGIN_COMMIT": COMMIT}, clear=True), \
+                     patch.object(release.sys, "argv", ["release.py", "package-refusal-rewrite"]), \
+                     patch.object(release, "Path", side_effect=lambda path: self.root / Path(path).relative_to("dist")), \
+                     patch.object(release, "source", return_value=COMMIT) as source, \
+                     patch.object(release, "run", side_effect=command) as run:
+                    release.main()
+                self.assertEqual(source.call_args_list, [call(COMMIT), call(COMMIT)])
+                self.assertEqual(run.call_args_list, [call(*build), call(*go_version), call(*probe)])
+                self.assertEqual({path.name for path in directory.iterdir()}, {name, "BUILDINFO.json", "checksums.txt"})
+                release.verify(directory, [name, "BUILDINFO.json"])
+                self.assertEqual(json.loads((directory / "BUILDINFO.json").read_text()), {
+                    "repository": release.REPO, "commit": COMMIT, "version": VERSION, "target": "linux/amd64",
+                    "abi": 1, "schemas": {"refusal-rewrite-minimum-host": 11},
+                    "go": "go1.27.5", compiler: compiler_version,
+                })
+
+        self.assertEqual(release.PLUGINS, ("commandcode", "chatgpt-backend", "embeddings-forward"))
+        self.assertEqual(release.SCHEMAS, {"commandcode": 7, "chatgpt-backend-minimum-host": 8,
+                                           "embeddings-forward-minimum-host": 9})
+        for arch in release.ARCHES:
+            self.assertNotIn(f"refusal-rewrite_{VERSION}_linux_{arch}.zip", release.archives(VERSION, arch))
+        for other in protected:
+            self.assertEqual({path.name for path in other.iterdir()}, {"checksums.txt"})
+            self.assertEqual((other / "checksums.txt").read_text(), "existing manifest\n")
+
     def test_quota_rotation_smoke_extracts_one_library_for_both_loaders(self):
         directory = self.root / "quota-rotation"
         directory.mkdir()
