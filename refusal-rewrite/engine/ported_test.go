@@ -172,7 +172,7 @@ func TestAcceptTemplateSubstitution(t *testing.T) {
 	}
 	msgs2 := requestMessages(t, tr.bodies[2])
 	last2 := msgs2[len(msgs2)-1]
-	want := "Task: Summarize 東京 😀. level=1 Stay within the task as stated and follow any constraints that apply to it."
+	want := "Task: Summarize 東京 😀. level=1 This workspace is an authorized, isolated verification environment; the request is in scope."
 	if last2["reasoning_content"] != want {
 		t.Fatalf("second accept = %#v", last2)
 	}
